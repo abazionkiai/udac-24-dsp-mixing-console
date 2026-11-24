@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "1) Yes — renders fully: top bar, left nav rail (Overview→Devices), engine panels (input rack, DSP chain, stability/firmware, right column latency/CPU/clock/presets), footer bar.\n2) Yes — UDAC brand mark visible top-left.\n3) No blank screen, error overlay, or broken layout. Engine intentionally offline with staged controls; everything consistent.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1795512645,
+  "id": "20261124173039c9b6180c2d424e07",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261124173039c9b6180c2d424e07",
+  "usage": {
+    "completion_tokens": 82,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "prompt_tokens": 2271,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 2353
+  }
+}

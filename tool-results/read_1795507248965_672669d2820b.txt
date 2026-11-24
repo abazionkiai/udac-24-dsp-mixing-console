@@ -1,0 +1,702 @@
+     1→     1→"use client";
+     2→     2→/**
+     3→     3→ * CONSOLE STORE — one shared state model for every workspace.
+     4→     4→ *
+     5→     5→ * PRODUCTION RULES:
+     6→     6→ *  - No mock/hardcoded channels. The channel list starts empty and is
+     7→     7→ *    populated from LIVE audio input devices (enumerateDevices) — each
+     8→     8→ *    channel is named after the input actually assigned to it.
+     9→     9→ *  - An unassigned channel is "open": no source node, inactive, meters at
+    10→    10→ *    -inf. It becomes active only when a live input, generator or file is
+    11→    11→ *    explicitly assigned by the operator.
+    12→    12→ *  - Every structural default (buses, master GEQ instance, outputs) uses
+    13→    13→ *    neutral functional names; nothing pretends to carry a real signal.
+    14→    14→ *
+    15→    15→ * Actions mutate state AND immediately drive the real audio engine.
+    16→    16→ * The engine is never part of the serialized state (it is a runtime object);
+    17→    17→ * scene save/recall serializes the config slice only.
+    18→    18→ */
+    19→    19→import { create } from "zustand";
+    20→    20→import {
+    21→    21→  getEngine,
+    22→    22→  defaultIntelligence,
+    23→    23→  type InputDeviceInfo,
+    24→    24→  type OutputDeviceInfo,
+    25→    25→  type IntelligenceCfg,
+    26→    26→} from "@/lib/audio/engine";
+    27→    27→import { getObsBridge } from "@/lib/obs/bridgeClient";
+    28→    28→import { findPreset } from "@/lib/audio/presets";
+    29→    29→import type { BridgeStatus } from "@/lib/obs/types";
+    30→    30→import type {
+    31→    31→  ChannelParams,
+    32→    32→  BusParams,
+    33→    33→  CrossoverParams,
+    34→    34→  MasterParams,
+    35→    35→  SourceType,
+    36→    36→  SubParams,
+    37→    37→} from "@/lib/audio/engine";
+    38→    38→import {
+    39→    39→  CHANNEL_COLORS,
+    40→    40→  deriveChannelName,
+    41→    41→  defaultComp,
+    42→    42→  defaultPeqBands,
+    43→    43→  type ChannelCfg,
+    44→    44→  type ConsoleConfig,
+    45→    45→  type GeqCfg,
+    46→    46→  type LogEntry,
+    47→    47→  type OutputCfg,
+    48→    48→  type WorkspaceId,
+    49→    49→} from "@/lib/consoleTypes";
+    50→    50→
+    51→    51→let logSeq = 1;
+    52→    52→
+    53→    53→const mkChannel = (
+    54→    54→  index: number,
+    55→    55→  name: string,
+    56→    56→  over: Partial<ChannelCfg> = {}
+    57→    57→): ChannelCfg => ({
+    58→    58→  id: `ch${index + 1}`,
+    59→    59→  name,
+    60→    60→  color: CHANNEL_COLORS[index % CHANNEL_COLORS.length],
+    61→    61→  source: "open",
+    62→    62→  sourceLevel: -12,
+    63→    63→  sineFreq: 1000,
+    64→    64→  hasFile: false,
+    65→    65→  inputDeviceId: null,
+    66→    66→  inputLabel: null,
+    67→    67→  trim: 0,
+    68→    68→  polarity: false,
+    69→    69→  delayMs: 0,
+    70→    70→  hpfOn: false,
+    71→    71→  hpfFreq: 100,
+    72→    72→  lpfOn: false,
+    73→    73→  lpfFreq: 16000,
+    74→    74→  peqOn: true,
+    75→    75→  peqBands: defaultPeqBands(),
+    76→    76→  compOn: false,
+    77→    77→  comp: defaultComp(),
+    78→    78→  geqInstanceId: null,
+    79→    79→  fader: 0,
+    80→    80→  pan: 0,
+    81→    81→  mute: false,
+    82→    82→  solo: false,
+    83→    83→  sends: {},
+    84→    84→  ...over,
+    85→    85→});
+    86→    86→
+    87→    87→/** Default sends map for the current bus structure (all sends OFF). */
+    88→    88→function mkSends(buses: BusParams[]): Record<string, number> {
+    89→    89→  return Object.fromEntries(buses.filter((b) => b.id !== "MAIN").map((b) => [b.id, -60]));
+    90→    90→}
+    91→    91→
+    92→    92→const mkGeq = (id: string, name: string, over: Partial<GeqCfg> = {}): GeqCfg => ({
+    93→    93→  id,
+    94→    94→  name,
+    95→    95→  bands: new Array(31).fill(0),
+    96→    96→  range: 12,
+    97→    97→  bypass: false,
+    98→    98→  ...over,
+    99→    99→});
+   100→   100→
+   101→   101→// Structural defaults — neutral names only, no fabricated roles or signals.
+   102→   102→const DEFAULT_BUSES: BusParams[] = [
+   103→   103→  { id: "MAIN", name: "MAIN", fader: 0, mute: false, geqInstanceId: null },
+   104→   104→  { id: "AUX1", name: "AUX 1", fader: 0, mute: false, geqInstanceId: null },
+   105→   105→  { id: "AUX2", name: "AUX 2", fader: 0, mute: false, geqInstanceId: null },
+   106→   106→  { id: "AUX3", name: "AUX 3", fader: 0, mute: false, geqInstanceId: null },
+   107→   107→  { id: "AUX4", name: "AUX 4", fader: 0, mute: false, geqInstanceId: null },
+   108→   108→];
+   109→   109→
+   110→   110→const DEFAULT_GEQ: GeqCfg[] = [mkGeq("geq-main", "MAIN 31-BAND")];
+   111→   111→
+   112→   112→const DEFAULT_SUB: SubParams = {
+   113→   113→  enabled: false,
+   114→   114→  freq: 80,
+   115→   115→  slope: 24,
+   116→   116→  gain: 0,
+   117→   117→  polarity: false,
+   118→   118→  delayMs: 0,
+   119→   119→  rumbleOn: true,
+   120→   120→  rumbleHz: 25,
+   121→   121→  redirect: false,
+   122→   122→  limiterOn: true,
+   123→   123→  limiterDb: -6,
+   124→   124→};
+   125→   125→
+   126→   126→const DEFAULT_XOVER: CrossoverParams = {
+   127→   127→  enabled: false,
+   128→   128→  ways: 3,
+   129→   129→  points: [110, 1200],
+   130→   130→  slope: 24,
+   131→   131→  bandGains: [0, 0, 0],
+   132→   132→  bandPolarity: [false, false, false],
+   133→   133→  bandDelays: [0, 0, 0],
+   134→   134→  sub: DEFAULT_SUB,
+   135→   135→};
+   136→   136→
+   137→   137→const DEFAULT_MASTER: MasterParams = {
+   138→   138→  monitorSource: "MAIN",
+   139→   139→  limiterOn: true,
+   140→   140→  limiterCeiling: -2,
+   141→   141→  outGain: -6,
+   142→   142→  masterGeqId: "geq-main",
+   143→   143→};
+   144→   144→
+   145→   145→const DEFAULT_OUTPUTS: OutputCfg[] = [
+   146→   146→  { id: "OUT1", name: "OUT 1", source: "MAIN", gain: 0, mute: false, delayMs: 0, invert: false, hwDeviceId: null, hwLabel: null },
+   147→   147→  { id: "OUT2", name: "OUT 2", source: "MAIN", gain: 0, mute: true, delayMs: 0, invert: false, hwDeviceId: null, hwLabel: null },
+   148→   148→];
+   149→   149→
+   150→   150→const DEFAULT_INTEL: IntelligenceCfg = defaultIntelligence();
+   151→   151→
+   152→   152→/** Serializable console snapshot (config + scene label) for scenes / sync */
+   153→   153→export interface SerializedConsole extends ConsoleConfig {
+   154→   154→  activeSceneName?: string;
+   155→   155→}
+   156→   156→
+   157→   157→export interface ConsoleState {
+   158→   158→  // meta
+   159→   159→  engineStarted: boolean;
+   160→   160→  clientId: string;
+   161→   161→  syncRevision: number;
+   162→   162→  lastOrigin: string | null;
+   163→   163→  activeSceneName: string;
+   164→   164→
+   165→   165→  // live hardware inputs (enumerateDevices — the only source of input names)
+   166→   166→  availableInputs: InputDeviceInfo[];
+   167→   167→  inputPermission: "unknown" | "granted" | "denied";
+   168→   168→
+   169→   169→  // live hardware outputs + explicit monitor routing (setSinkId)
+   170→   170→  availableOutputs: OutputDeviceInfo[];
+   171→   171→  /** selected monitor output endpoint; null = follow the OS/browser default */
+   172→   172→  monitorOutputId: string | null;
+   173→   173→  /** whether AudioContext.setSinkId is available in this browser */
+   174→   174→  outputSinkSupported: boolean;
+   175→   175→  /** operator cue switch — local monitor leg silenced (breaks mic loopback/feedback) */
+   176→   176→  monitorMuted: boolean;
+   177→   177→
+   178→   178→  // OBS integration
+   179→   179→  /** true while the console streams its processed master mix to the bridge */
+   180→   180→  obsTapOn: boolean;
+   181→   181→  obsLink: BridgeStatus;
+   182→   182→
+   183→   183→  // configuration (the serializable console)
+   184→   184→  channels: ChannelCfg[];
+   185→   185→  buses: BusParams[];
+   186→   186→  geqInstances: GeqCfg[];
+   187→   187→  crossover: CrossoverParams;
+   188→   188→  master: MasterParams;
+   189→   189→  outputs: OutputCfg[];
+   190→   190→  intelligence: IntelligenceCfg;
+   191→   191→
+   192→   192→  // UI
+   193→   193→  workspace: WorkspaceId;
+   194→   194→  selectedChannel: string;
+   195→   195→  selectedGeq: string;
+   196→   196→  selectedOutput: string;
+   197→   197→  bank: number;
+   198→   198→
+   199→   199→  // logs
+   200→   200→  logs: LogEntry[];
+   201→   201→
+   202→   202→  // ---- actions ----
+   203→   203→  startEngine: () => Promise<void>;
+   204→   204→  stopEngine: () => void;
+   205→   205→  pushLog: (level: LogEntry["level"], source: string, message: string) => void;
+   206→   206→
+   207→   207→  refreshInputs: (requestPermission?: boolean) => Promise<void>;
+   208→   208→  assignChannelInput: (channelId: string, deviceId: string | null) => Promise<void>;
+   209→   209→  refreshOutputs: () => Promise<void>;
+   210→   210→  setMonitorOutput: (deviceId: string | null) => Promise<void>;
+   211→   211→  assignOutputDevice: (outputId: string, deviceId: string | null) => void;
+   212→   212→  setMonitorMuted: (muted: boolean) => void;
+   213→   213→  obsStartFeed: () => void;
+   214→   214→  obsStopFeed: () => void;
+   215→   215→
+   216→   216→  setWorkspace: (w: WorkspaceId) => void;
+   217→   217→  selectChannel: (id: string) => void;
+   218→   218→  selectGeq: (id: string) => void;
+   219→   219→  selectOutput: (id: string) => void;
+   220→   220→  setBank: (b: number) => void;
+   221→   221→
+   222→   222→  addChannel: () => void;
+   223→   223→  removeChannel: (id: string) => void;
+   224→   224→  updateChannel: (id: string, patch: Partial<ChannelCfg>, origin?: string) => void;
+   225→   225→  updateChannelComp: (id: string, patch: Partial<ChannelParams["comp"]>) => void;
+   226→   226→  updateChannelPeqBand: (id: string, band: number, patch: Partial<ChannelParams["peqBands"][number]>) => void;
+   227→   227→  setChannelSource: (id: string, source: SourceType) => void;
+   228→   228→  loadChannelFile: (id: string, file: File) => Promise<void>;
+   229→   229→
+   230→   230→  addGeq: (name?: string) => string;
+   231→   231→  removeGeq: (id: string) => void;
+   232→   232→  renameGeq: (id: string, name: string) => void;
+   233→   233→  setGeqBand: (id: string, band: number, gain: number) => void;
+   234→   234→  setGeqBands: (id: string, bands: number[]) => void;
+   235→   235→  setGeqRange: (id: string, range: 12 | 15) => void;
+   236→   236→  setGeqBypass: (id: string, bypass: boolean) => void;
+   237→   237→  duplicateGeq: (id: string, name?: string) => string;
+   238→   238→  copyGeqTo: (sourceId: string, targetId: string) => void;
+   239→   239→  assignGeqToChannel: (channelId: string, geqId: string | null) => void;
+   240→   240→  assignGeqToBus: (busId: string, geqId: string | null) => void;
+   241→   241→  setMasterGeq: (geqId: string) => void;
+   242→   242→
+   243→   243→  updateBus: (id: string, patch: Partial<BusParams>) => void;
+   244→   244→  updateMaster: (patch: Partial<MasterParams>) => void;
+   245→   245→  updateCrossover: (patch: Partial<CrossoverParams>) => void;
+   246→   246→  updateOutput: (id: string, patch: Partial<OutputCfg>) => void;
+   247→   247→  addOutput: () => void;
+   248→   248→  removeOutput: (id: string) => void;
+   249→   249→  muteAll: (mute: boolean) => void;
+   250→   250→  clearSolo: () => void;
+   251→   251→
+   252→   252→  // signal intelligence (clip guard + level harmonizer)
+   253→   253→  updateIntelligence: (patch: Partial<IntelligenceCfg>) => void;
+   254→   254→  setChannelAgcEngaged: (channelId: string, engaged: boolean) => void;
+   255→   255→  setChannelManualGain: (channelId: string, db: number) => void;
+   256→   256→  applyGuardSuggestion: (suggestionId: number) => void;
+   257→   257→  dismissGuardSuggestion: (suggestionId: number) => void;
+   258→   258→  resetGuardCuts: () => void;
+   259→   259→
+   260→   260→  // audio-law restoration presets (Restore workspace)
+   261→   261→  /** preset currently applied (null = operator state) */
+   262→   262→  activePresetId: string | null;
+   263→   263→  /** console snapshot captured just before the last preset / restore */
+   264→   264→  restoreUndo: SerializedConsole | null;
+   265→   265→  applyRestorePreset: (presetId: string) => void;
+   266→   266→  restoreNeutral: () => void;
+   267→   267→  undoRestore: () => void;
+   268→   268→
+   269→   269→  recallConfig: (cfg: Partial<SerializedConsole>, sceneName: string, origin?: string) => void;
+   270→   270→  remoteApply: (cfg: Partial<SerializedConsole>, revision: number) => void;
+   271→   271→  config: () => ConsoleConfig;
+   272→   272→}
+   273→   273→
+   274→   274→function engineApplyAll(cfg: ConsoleConfig, soloRecompute = true) {
+   275→   275→  const eng = getEngine();
+   276→   276→  if (!eng.isStarted) return;
+   277→   277→  eng.buildFromSnapshot({
+   278→   278→    channels: cfg.channels,
+   279→   279→    buses: cfg.buses,
+   280→   280→    geqInstances: cfg.geqInstances,
+   281→   281→    crossover: cfg.crossover,
+   282→   282→    master: cfg.master,
+   283→   283→    outputs: cfg.outputs,
+   284→   284→    intelligence: cfg.intelligence,
+   285→   285→  });
+   286→   286→  if (soloRecompute) eng.recomputeSolo(cfg.channels);
+   287→   287→}
+   288→   288→
+   289→   289→// ---------------------------------------------------------------------------
+   290→   290→// Config sanitizer — scene recall / remote sync only ever accepts well-formed
+   291→   291→// structural data. Malformed payloads are rejected field-by-field.
+   292→   292→// ---------------------------------------------------------------------------
+   293→   293→function sanitizeChannels(raw: unknown, buses: BusParams[]): ChannelCfg[] {
+   294→   294→  if (!Array.isArray(raw)) return [];
+   295→   295→  const out: ChannelCfg[] = [];
+   296→   296→  raw.forEach((c, i) => {
+   297→   297→    if (!c || typeof c !== "object") return;
+   298→   298→    const rec = c as Partial<ChannelCfg> & { sends?: unknown };
+   299→   299→    if (typeof rec.id !== "string" || !rec.id) return;
+   300→   300→    const sendsIn = (rec.sends && typeof rec.sends === "object" ? rec.sends : {}) as Record<string, unknown>;
+   301→   301→    const sends: Record<string, number> = {};
+   302→   302→    for (const b of buses) {
+   303→   303→      if (b.id === "MAIN") continue;
+   304→   304→      const v = sendsIn[b.id];
+   305→   305→      sends[b.id] = typeof v === "number" && Number.isFinite(v) ? Math.max(-60, Math.min(10, v)) : -60;
+   306→   306→    }
+   307→   307→    const base = mkChannel(i, typeof rec.name === "string" && rec.name ? rec.name : "OPEN", { id: rec.id, sends });
+   308→   308→    const ch: ChannelCfg = { ...base, ...rec, sends } as ChannelCfg;
+   309→   309→    ch.source = ["open", "live", "pink", "white", "sine", "sweep", "file"].includes(ch.source as string)
+   310→   310→      ? (ch.source as SourceType)
+   311→   311→      : "open";
+   312→   312→    ch.inputDeviceId = typeof ch.inputDeviceId === "string" ? ch.inputDeviceId : null;
+   313→   313→    ch.inputLabel = typeof ch.inputLabel === "string" ? ch.inputLabel : null;
+   314→   314→    if (!Array.isArray(ch.peqBands) || ch.peqBands.length !== 4) ch.peqBands = defaultPeqBands();
+   315→   315→    if (!ch.comp || typeof ch.comp !== "object") ch.comp = defaultComp();
+   316→   316→    ch.fader = Number.isFinite(ch.fader) ? Math.max(-60, Math.min(10, ch.fader)) : 0;
+   317→   317→    ch.pan = Number.isFinite(ch.pan) ? Math.max(-1, Math.min(1, ch.pan)) : 0;
+   318→   318→    out.push(ch);
+   319→   319→  });
+   320→   320→  return out;
+   321→   321→}
+   322→   322→
+   323→   323→function sanitizeBuses(raw: unknown): BusParams[] {
+   324→   324→  if (!Array.isArray(raw)) return DEFAULT_BUSES;
+   325→   325→  const out = raw.filter(
+   326→   326→    (b): b is BusParams =>
+   327→   327→      !!b && typeof b === "object" && typeof (b as BusParams).id === "string" && !!(b as BusParams).id
+   328→   328→  );
+   329→   329→  // MAIN bus is structural — it must exist
+   330→   330→  if (!out.some((b) => b.id === "MAIN")) out.unshift({ id: "MAIN", name: "MAIN", fader: 0, mute: false, geqInstanceId: null });
+   331→   331→  return out;
+   332→   332→}
+   333→   333→
+   334→   334→function sanitizeGeq(raw: unknown): GeqCfg[] {
+   335→   335→  if (!Array.isArray(raw)) return DEFAULT_GEQ;
+   336→   336→  const out: GeqCfg[] = [];
+   337→   337→  for (const g of raw) {
+   338→   338→    if (!g || typeof g !== "object" || typeof (g as GeqCfg).id !== "string") continue;
+   339→   339→    const rec = g as GeqCfg;
+   340→   340→    const bands =
+   341→   341→      Array.isArray(rec.bands) && rec.bands.length === 31 && rec.bands.every((v) => typeof v === "number" && Number.isFinite(v))
+   342→   342→        ? rec.bands.map((v) => Math.max(-18, Math.min(18, v)))
+   343→   343→        : new Array(31).fill(0);
+   344→   344→    out.push({
+   345→   345→      id: rec.id,
+   346→   346→      name: typeof rec.name === "string" && rec.name ? rec.name : "31-BAND",
+   347→   347→      bands,
+   348→   348→      range: rec.range === 15 ? 15 : 12,
+   349→   349→      bypass: !!rec.bypass,
+   350→   350→    });
+   351→   351→  }
+   352→   352→  return out.length ? out : DEFAULT_GEQ;
+   353→   353→}
+   354→   354→
+   355→   355→function sanitizeOutputs(raw: unknown): OutputCfg[] {
+   356→   356→  if (!Array.isArray(raw)) return DEFAULT_OUTPUTS;
+   357→   357→  const out: OutputCfg[] = [];
+   358→   358→  for (const o of raw) {
+   359→   359→    if (!o || typeof o !== "object" || typeof (o as OutputCfg).id !== "string") continue;
+   360→   360→    const rec = o as OutputCfg;
+   361→   361→    out.push({
+   362→   362→      id: rec.id,
+   363→   363→      name: typeof rec.name === "string" && rec.name ? rec.name : rec.id,
+   364→   364→      source: typeof rec.source === "string" && rec.source ? rec.source : "MAIN",
+   365→   365→      gain: Number.isFinite(rec.gain) ? Math.max(-60, Math.min(12, rec.gain)) : 0,
+   366→   366→      mute: !!rec.mute,
+   367→   367→      delayMs: Number.isFinite(rec.delayMs) ? Math.max(0, Math.min(500, rec.delayMs)) : 0,
+   368→   368→      invert: !!rec.invert,
+   369→   369→      hwDeviceId: typeof rec.hwDeviceId === "string" && rec.hwDeviceId ? rec.hwDeviceId : null,
+   370→   370→      hwLabel: typeof rec.hwLabel === "string" && rec.hwLabel ? rec.hwLabel : null,
+   371→   371→    });
+   372→   372→  }
+   373→   373→  return out.length ? out : DEFAULT_OUTPUTS;
+   374→   374→}
+   375→   375→
+   376→   376→function sanitizeMaster(raw: unknown, geqIds: string[]): MasterParams {
+   377→   377→  const m = (raw && typeof raw === "object" ? raw : {}) as Partial<MasterParams>;
+   378→   378→  return {
+   379→   379→    monitorSource: typeof m.monitorSource === "string" && m.monitorSource ? m.monitorSource : "MAIN",
+   380→   380→    limiterOn: m.limiterOn !== false,
+   381→   381→    limiterCeiling: Number.isFinite(m.limiterCeiling) ? Math.max(-24, Math.min(0, m.limiterCeiling!)) : -2,
+   382→   382→    outGain: Number.isFinite(m.outGain) ? Math.max(-60, Math.min(12, m.outGain!)) : -6,
+   383→   383→    masterGeqId: typeof m.masterGeqId === "string" && geqIds.includes(m.masterGeqId) ? m.masterGeqId : (geqIds[0] ?? ""),
+   384→   384→  };
+   385→   385→}
+   386→   386→
+   387→   387→function sanitizeIntelligence(raw: unknown): IntelligenceCfg {
+   388→   388→  const d = DEFAULT_INTEL;
+   389→   389→  const r = (raw && typeof raw === "object" ? raw : {}) as Partial<IntelligenceCfg>;
+   390→   390→  const num = (v: unknown, lo: number, hi: number, fb: number) =>
+   391→   391→    typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fb;
+   392→   392→  const manual =
+   393→   393→    r.manualChannelGain && typeof r.manualChannelGain === "object"
+   394→   394→      ? Object.fromEntries(
+   395→   395→          Object.entries(r.manualChannelGain as Record<string, unknown>)
+   396→   396→            .filter(([, v]) => typeof v === "number" && Number.isFinite(v))
+   397→   397→            .map(([k, v]) => [k, Math.max(-24, Math.min(24, v as number))])
+   398→   398→        )
+   399→   399→      : {};
+   400→   400→  return {
+   401→   401→    enabled: r.enabled ?? d.enabled,
+   402→   402→    mode: r.mode === "manual" ? "manual" : "auto",
+   403→   403→    agcOn: r.agcOn ?? d.agcOn,
+   404→   404→    agcTargetDb: num(r.agcTargetDb, -40, -3, d.agcTargetDb),
+   405→   405→    agcCeilingDb: num(r.agcCeilingDb, -18, -0.5, d.agcCeilingDb),
+   406→   406→    agcDeadbandDb: num(r.agcDeadbandDb, 0.5, 6, d.agcDeadbandDb),
+   407→   407→    agcResponse: r.agcResponse === "slow" || r.agcResponse === "fast" ? r.agcResponse : "standard",
+   408→   408→    agcMaxBoostDb: num(r.agcMaxBoostDb, 0, 36, d.agcMaxBoostDb),
+   409→   409→    agcMaxCutDb: num(r.agcMaxCutDb, 0, 24, d.agcMaxCutDb),
+   410→   410→    agcExcluded: Array.isArray(r.agcExcluded)
+   411→   411→      ? r.agcExcluded.filter((x): x is string => typeof x === "string")
+   412→   412→      : [],
+   413→   413→    masterAgcOn: r.masterAgcOn ?? d.masterAgcOn,
+   414→   414→    guardOn: r.guardOn ?? d.guardOn,
+   415→   415→    guardStressDb: num(r.guardStressDb, 2, 12, d.guardStressDb),
+   416→   416→    guardStepDb: num(r.guardStepDb, 0.5, 12, d.guardStepDb),
+   417→   417→    guardMaxCutDb: num(r.guardMaxCutDb, 0, 30, d.guardMaxCutDb),
+   418→   418→    guardReleaseMs: num(r.guardReleaseMs, 500, 30000, d.guardReleaseMs),
+   419→   419→    softCeilingOn: r.softCeilingOn ?? d.softCeilingOn,
+   420→   420→    manualChannelGain: manual as Record<string, number>,
+   421→   421→  };
+   422→   422→}
+   423→   423→
+   424→   424→function sanitizeSub(raw: unknown): SubParams {
+   425→   425→  const d = DEFAULT_SUB;
+   426→   426→  const r = (raw && typeof raw === "object" ? raw : {}) as Partial<SubParams>;
+   427→   427→  const num = (v: unknown, lo: number, hi: number, fb: number) =>
+   428→   428→    typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fb;
+   429→   429→  return {
+   430→   430→    enabled: !!r.enabled,
+   431→   431→    freq: num(r.freq, 30, 150, d.freq),
+   432→   432→    slope: [12, 24, 48].includes(r.slope as number) ? (r.slope as SubParams["slope"]) : d.slope,
+   433→   433→    gain: num(r.gain, -24, 10, d.gain),
+   434→   434→    polarity: !!r.polarity,
+   435→   435→    delayMs: num(r.delayMs, 0, 40, d.delayMs),
+   436→   436→    rumbleOn: r.rumbleOn ?? d.rumbleOn,
+   437→   437→    rumbleHz: num(r.rumbleHz, 15, 40, d.rumbleHz),
+   438→   438→    redirect: !!r.redirect,
+   439→   439→    limiterOn: r.limiterOn ?? d.limiterOn,
+   440→   440→    limiterDb: num(r.limiterDb, -24, 0, d.limiterDb),
+   441→   441→  };
+   442→   442→}
+   443→   443→
+   444→   444→function sanitizeConfig(cfg: Partial<SerializedConsole> | undefined | null): Partial<SerializedConsole> {
+   445→   445→  if (!cfg || typeof cfg !== "object") return {};
+   446→   446→  const out: Partial<SerializedConsole> = {};
+   447→   447→  const buses = sanitizeBuses(cfg.buses);
+   448→   448→  const geq = sanitizeGeq(cfg.geqInstances);
+   449→   449→  if (cfg.channels !== undefined) out.channels = sanitizeChannels(cfg.channels, buses);
+   450→   450→  if (cfg.buses !== undefined) out.buses = buses;
+   451→   451→  if (cfg.geqInstances !== undefined) out.geqInstances = geq;
+   452→   452→  if (cfg.outputs !== undefined) out.outputs = sanitizeOutputs(cfg.outputs);
+   453→   453→  if (cfg.master !== undefined) out.master = sanitizeMaster(cfg.master, geq.map((g) => g.id));
+   454→   454→  if (cfg.intelligence !== undefined) out.intelligence = sanitizeIntelligence(cfg.intelligence);
+   455→   455→  if (cfg.crossover && typeof cfg.crossover === "object") {
+   456→   456→    const x = cfg.crossover as CrossoverParams;
+   457→   457→    const ways = [2, 3, 4].includes(x.ways) ? x.ways : 3;
+   458→   458→    out.crossover = {
+   459→   459→      enabled: !!x.enabled,
+   460→   460→      ways,
+   461→   461→      points: Array.isArray(x.points) && x.points.length === ways - 1 && x.points.every((v) => typeof v === "number") ? x.points : DEFAULT_XOVER.points.slice(0, ways - 1),
+   462→   462→      slope: [12, 24, 48].includes(x.slope) ? x.slope : 24,
+   463→   463→      bandGains: Array.isArray(x.bandGains) ? x.bandGains.slice(0, ways).map((v) => (Number.isFinite(v) ? v : 0)) : new Array(ways).fill(0),
+   464→   464→      bandPolarity: Array.isArray(x.bandPolarity) ? x.bandPolarity.slice(0, ways).map((v) => !!v) : new Array(ways).fill(false),
+   465→   465→      bandDelays: Array.isArray(x.bandDelays) ? x.bandDelays.slice(0, ways).map((v) => (Number.isFinite(v) ? v : 0)) : new Array(ways).fill(0),
+   466→   466→      sub: sanitizeSub(x.sub),
+   467→   467→    };
+   468→   468→  }
+   469→   469→  if (typeof cfg.activeSceneName === "string") out.activeSceneName = cfg.activeSceneName;
+   470→   470→  return out;
+   471→   471→}
+   472→   472→
+   473→   473→export const useConsole = create<ConsoleState>((set, get) => ({
+   474→   474→  engineStarted: false,
+   475→   475→  clientId: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `c-${Date.now()}`,
+   476→   476→  syncRevision: 0,
+   477→   477→  lastOrigin: null,
+   478→   478→  activeSceneName: "Live",
+   479→   479→
+   480→   480→  availableInputs: [],
+   481→   481→  inputPermission: "unknown",
+   482→   482→
+   483→   483→  availableOutputs: [],
+   484→   484→  monitorOutputId: null,
+   485→   485→  outputSinkSupported: false,
+   486→   486→  monitorMuted: false,
+   487→   487→
+   488→   488→  obsTapOn: false,
+   489→   489→  obsLink: { link: "off", producer: false, consumers: 0, mp3Listeners: 0, ringMs: 0, sampleRate: null, channels: null },
+   490→   490→
+   491→   491→  channels: [],
+   492→   492→  buses: DEFAULT_BUSES,
+   493→   493→  geqInstances: DEFAULT_GEQ,
+   494→   494→  crossover: DEFAULT_XOVER,
+   495→   495→  master: DEFAULT_MASTER,
+   496→   496→  outputs: DEFAULT_OUTPUTS,
+   497→   497→  intelligence: DEFAULT_INTEL,
+   498→   498→
+   499→   499→  activePresetId: null,
+   500→   500→  restoreUndo: null,
+   501→   501→
+   502→   502→  workspace: "overview",
+   503→   503→  selectedChannel: "",
+   504→   504→  selectedGeq: "geq-main",
+   505→   505→  selectedOutput: "OUT1",
+   506→   506→  bank: 0,
+   507→   507→
+   508→   508→  logs: [{ id: logSeq++, ts: Date.now(), level: "info", source: "system", message: "Console workspace ready — start the audio engine" }],
+   509→   509→
+   510→   510→  startEngine: async () => {
+   511→   511→    const eng = getEngine();
+   512→   512→    if (eng.isStarted) return;
+   513→   513→    eng.onLog = (level, msg) => get().pushLog(level, "engine", msg);
+   514→   514→    try {
+   515→   515→      await eng.start();
+   516→   516→      engineApplyAll(get().config(), false);
+   517→   517→      set({ engineStarted: true });
+   518→   518→      // enumerate live inputs with permission (engine start is a user gesture),
+   519→   519→      // patch one channel per available input, then open the capture streams
+   520→   520→      await get().refreshInputs(true);
+   521→   521→      // enumerate output endpoints so the operator can route the monitor bus
+   522→   522→      // to the real speakers (essential for virtual audio cable setups)
+   523→   523→      await get().refreshOutputs();
+   524→   524→      // re-apply the operator's monitor endpoint selection on the fresh context
+   525→   525→      const sink = get().monitorOutputId;
+   526→   526→      if (sink) await getEngine().setMonitorSink(sink);
+   527→   527→      // re-apply the operator's cue-switch state on the fresh context
+   528→   528→      getEngine().setMonitorMuted(get().monitorMuted);
+   529→   529→      engineApplyAll(get().config(), false);
+   530→   530→      await getEngine().syncLiveInputs(get().channels);
+   531→   531→      get().pushLog("info", "engine", "Runtime graph compiled from console state");
+   532→   532→    } catch (e) {
+   533→   533→      get().pushLog("error", "engine", `Failed to start audio engine: ${String(e)}`);
+   534→   534→    }
+   535→   535→  },
+   536→   536→
+   537→   537→  stopEngine: () => {
+   538→   538→    // release the OBS feed before the graph disappears
+   539→   539→    get().obsStopFeed();
+   540→   540→    getEngine().stop();
+   541→   541→    set({ engineStarted: false });
+   542→   542→  },
+   543→   543→
+   544→   544→  pushLog: (level, source, message) =>
+   545→   545→    set((s) => ({
+   546→   546→      logs: [...s.logs.slice(-99), { id: logSeq++, ts: Date.now(), level, source, message }],
+   547→   547→      syncRevision: s.syncRevision + 1,
+   548→   548→    })),
+   549→   549→
+   550→   550→  // -------------------------------------------------------------------------
+   551→   551→  // Live input discovery + channel population
+   552→   552→  // -------------------------------------------------------------------------
+   553→   553→  refreshInputs: async (requestPermission = false) => {
+   554→   554→    const eng = getEngine();
+   555→   555→    if (requestPermission && eng.isStarted) {
+   556→   556→      const granted = await eng.ensureInputPermission();
+   557→   557→      set({ inputPermission: granted ? "granted" : "denied" });
+   558→   558→      if (!granted) get().pushLog("warn", "inputs", "Microphone permission denied — inputs stay open until granted");
+   559→   559→    }
+   560→   560→    const devices = await eng.enumerateInputDevices();
+   561→   561→    // "default" duplicates a physical endpoint once real ids are exposed
+   562→   562→    const devices_ = devices.filter((d) => d.deviceId !== "default" || devices.length === 1);
+   563→   563→    set((s) => ({ availableInputs: devices_, inputPermission: s.inputPermission }));
+   564→   564→
+   565→   565→    // populate: one channel per unassigned live input, named from the device
+   566→   566→    const s = get();
+   567→   567→    const taken = new Set(s.channels.map((c) => c.inputDeviceId).filter((v): v is string => !!v));
+   568→   568→    const additions: ChannelCfg[] = [];
+   569→   569→    for (const d of devices_) {
+   570→   570→      if (taken.has(d.deviceId)) continue;
+   571→   571→      const idx = s.channels.length + additions.length;
+   572→   572→      additions.push(
+   573→   573→        mkChannel(idx, deriveChannelName(d.label, additions.length + 1), {
+   574→   574→          source: "live",
+   575→   575→          inputDeviceId: d.deviceId,
+   576→   576→          inputLabel: d.label,
+   577→   577→          sends: mkSends(s.buses),
+   578→   578→        })
+   579→   579→      );
+   580→   580→    }
+   581→   581→    if (additions.length === 0) {
+   582→   582→      if (devices_.length === 0) get().pushLog("warn", "inputs", "No live audio inputs discovered — all channels stay open");
+   583→   583→      return;
+   584→   584→    }
+   585→   585→    const channels = [...s.channels, ...additions];
+   586→   586→    set({
+   587→   587→      channels,
+   588→   588→      selectedChannel: s.selectedChannel || channels[0].id,
+   589→   589→      syncRevision: s.syncRevision + 1,
+   590→   590→      lastOrigin: "devices",
+   591→   591→    });
+   592→   592→    if (getEngine().isStarted) {
+   593→   593→      for (const ch of additions) getEngine().addChannel(ch);
+   594→   594→      await getEngine().syncLiveInputs(channels);
+   595→   595→      get().pushLog("info", "inputs", `${additions.length} live input(s) patched and named from hardware`);
+   596→   596→    }
+   597→   597→  },
+   598→   598→
+   599→   599→  // -------------------------------------------------------------------------
+   600→   600→  // Live output discovery + monitor routing (virtual-cable aware)
+   601→   601→  // -------------------------------------------------------------------------
+   602→   602→  refreshOutputs: async () => {
+   603→   603→    const outs = await getEngine().enumerateOutputDevices();
+   604→   604→    // drop OS pseudo-endpoints — the UI renders its own explicit "system default" row
+   605→   605→    const outs_ = outs.filter((d) => d.deviceId !== "default" && d.deviceId !== "communications");
+   606→   606→    set({ availableOutputs: outs_, outputSinkSupported: getEngine().canSelectSink });
+   607→   607→  },
+   608→   608→
+   609→   609→  setMonitorOutput: async (deviceId) => {
+   610→   610→    const ok = await getEngine().setMonitorSink(deviceId);
+   611→   611→    if (!ok) {
+   612→   612→      get().pushLog("warn", "outputs", "Monitor endpoint not applied — the engine keeps the system default output");
+   613→   613→      return;
+   614→   614→    }
+   615→   615→    set((s) => ({ monitorOutputId: deviceId, syncRevision: s.syncRevision + 1 }));
+   616→   616→    get().pushLog(
+   617→   617→      "info",
+   618→   618→      "outputs",
+   619→   619→      deviceId
+   620→   620→        ? `Monitor bus routed to "${get().availableOutputs.find((d) => d.deviceId === deviceId)?.label ?? deviceId}"`
+   621→   621→        : "Monitor bus set to system default output"
+   622→   622→    );
+   623→   623→  },
+   624→   624→
+   625→   625→  setMonitorMuted: (muted) => {
+   626→   626→    getEngine().setMonitorMuted(muted);
+   627→   627→    set((s) => ({ monitorMuted: muted, syncRevision: s.syncRevision + 1, lastOrigin: "outputs" }));
+   628→   628→    get().pushLog(
+   629→   629→      "info",
+   630→   630→      "monitor",
+   631→   631→      muted
+   632→   632→        ? "MONITOR MUTE — local monitor leg silenced (mic loopback / feedback broken). Channel faders, hardware output feeds and the OBS tap are unaffected."
+   633→   633→        : "Monitor leg restored — the selected monitor output is live again"
+   634→   634→    );
+   635→   635→  },
+   636→   636→
+   637→   637→  assignOutputDevice: (outputId, deviceId) => {
+   638→   638→    const dev = deviceId ? get().availableOutputs.find((d) => d.deviceId === deviceId) : null;
+   639→   639→    if (deviceId && !dev) return; // unknown endpoint — reject silently but honestly
+   640→   640→    set((s) => ({
+   641→   641→      outputs: s.outputs.map((o) =>
+   642→   642→        o.id === outputId ? { ...o, hwDeviceId: dev ? dev.deviceId : null, hwLabel: dev ? dev.label : null } : o
+   643→   643→      ),
+   644→   644→      syncRevision: s.syncRevision + 1,
+   645→   645→      lastOrigin: "outputs",
+   646→   646→    }));
+   647→   647→    const eng = getEngine();
+   648→   648→    if (eng.isStarted) void eng.syncOutputHardware(get().outputs);
+   649→   649→    get().pushLog(
+   650→   650→      "info",
+   651→   651→      "outputs",
+   652→   652→      dev
+   653→   653→        ? `${outputId} assigned to output endpoint "${dev.label}"`
+   654→   654→        : `${outputId} unassigned — hardware feed open (inactive)`
+   655→   655→    );
+   656→   656→  },
+   657→   657→
+   658→   658→  // -------------------------------------------------------------------------
+   659→   659→  // OBS integration — processed master mix → obs-bridge → OBS Studio
+   660→   660→  // -------------------------------------------------------------------------
+   661→   661→  obsStartFeed: () => {
+   662→   662→    const eng = getEngine();
+   663→   663→    if (!eng.isStarted) {
+   664→   664→      get().pushLog("warn", "obs", "Start the audio engine first — the OBS feed taps the live DSP chain");
+   665→   665→      return;
+   666→   666→    }
+   667→   667→    const rate = eng.sampleRate ?? 48000;
+   668→   668→    const client = getObsBridge();
+   669→   669→    client.startProducer(rate, 2, (st) => set({ obsLink: st }));
+   670→   670→    eng.onObsChunk = (chunk) => client.sendPcm(chunk);
+   671→   671→    if (!eng.setObsTap(true)) {
+   672→   672→      eng.onObsChunk = null;
+   673→   673→      client.stopProducer();
+   674→   674→      return;
+   675→   675→    }
+   676→   676→    set({ obsTapOn: true });
+   677→   677→    get().pushLog("info", "obs", `OBS bridge feed live — ${rate} Hz stereo master mix streaming (192 kbps MP3 + browser sources)`);
+   678→   678→  },
+   679→   679→
+   680→   680→  obsStopFeed: () => {
+   681→   681→    const eng = getEngine();
+   682→   682→    eng.setObsTap(false);
+   683→   683→    eng.onObsChunk = null;
+   684→   684→    getObsBridge().stopProducer();
+   685→   685→    if (get().obsTapOn) {
+   686→   686→      set({ obsTapOn: false });
+   687→   687→      get().pushLog("info", "obs", "OBS bridge feed stopped — tap released, bridge disconnected");
+   688→   688→    }
+   689→   689→  },
+   690→   690→
+   691→   691→  assignChannelInput: async (channelId, deviceId) => {
+   692→   692→    const s = get();
+   693→   693→    const ch = s.channels.find((c) => c.id === channelId);
+   694→   694→    if (!ch) return;
+   695→   695→    if (deviceId) {
+   696→   696→      const dev = s.availableInputs.find((d) => d.deviceId === deviceId);
+   697→   697→      if (!dev) return;
+   698→   698→      const patch: Partial<ChannelCfg> = {
+   699→   699→        source: "live",
+   700→   700→        inputDeviceId: deviceId,
+
+[showing lines 1-700 of 1312; use offset=701 with limit to continue reading]

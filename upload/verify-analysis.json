@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "**1) PREAMP panel:** No — there is no PREAMP panel or \"UNIVERSAL INPUT STAGE\" title. No such slider, meter, knobs, or switches exist. The layout instead has: top status bar, left icon sidebar (OVERVIEW, LIVE, CHANNEL, 31-BAND, DYNAMICS, INTELLIGENCE, RESTORE, ROUTING, CROSSOVER, ANALYZER, OUTPUTS, DEVICES, OBS), an INPUT/OUTPUT rack panel (empty, with ACTIVE/BYPASSED/WARNING chips), a central \"CENTRAL DSP PROCESSING CHAIN\" area containing \"ENGINE STABILITY\" (arc gauge, STATE/XRUNS/CALLBACKS/STATUS readouts) and \"FIRMWARE\" panels, and right-column panels: LATENCY, CPU/DSP UTILIZATION, CLOCK STATUS, PRESET RECALL.\n\n**2) Fit:** Yes, fits the viewport width; no horizontal cutoff. Vertically the page ends at the bottom status bar (NOTE ALL, MONITOR MUTE, CLEAR SOLO, FLAT MAIN EQ, LOG) — no channel strips or master section exist; the large central area is empty (engine offline). Nothing appears clipped.\n\n**3) Overlap/broken elements:** No overlaps or broken rendering. Minor stylistic issues only: some readout fields (FIRMWARE CORE/ENGINE/RATE, CLOCK STATUS) look nearly empty due to low-contrast text, and the right-column gauge values show placeholders (\"— ms\", \"— kHz\", \"0%\") — consistent with the OFFLINE state, not defects.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1795512173,
+  "id": "20261124172240de3865460ecf43b1",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261124172240de3865460ecf43b1",
+  "usage": {
+    "completion_tokens": 327,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "prompt_tokens": 2017,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 2344
+  }
+}

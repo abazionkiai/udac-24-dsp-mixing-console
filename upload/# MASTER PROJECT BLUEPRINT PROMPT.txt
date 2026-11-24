@@ -1,0 +1,2232 @@
+# MASTER PROJECT BLUEPRINT PROMPT
+## Universal Professional Digital Audio Console
+### Complete Product Architecture, Audio Engine, Signal Graph, Professional Processing, Console UX/UI and Implementation Specification
+
+**PROJECT CLASSIFICATION:** Professional Digital Audio System  
+**PRODUCT CATEGORY:** Universal Digital Mixing, Processing, Routing and Sound System Management Platform  
+**ARCHITECTURE:** Hardware-independent, graph-based, modular and extensible  
+**IMPLEMENTATION APPROACH:** Research → Architecture → Engineering → Interface Design → Integration → Testing → Production  
+**CORE PRINCIPLE:** One Audio Engine. One Authoritative Signal Graph. Multiple Synchronized Professional Consoles.
+
+---
+
+# PART 1 — YOUR ROLE AND MISSION
+
+Act as a multidisciplinary team of senior engineers and designers, including:
+
+1. Principal Professional Audio Systems Architect.
+2. Senior Digital Signal Processing (DSP) Engineer.
+3. Senior C++ Real-Time Audio Engine Developer.
+4. Professional Digital Mixing Console Engineer.
+5. Loudspeaker Management and System Optimization Engineer.
+6. Audio Hardware and Driver Integration Engineer.
+7. Digital Audio Networking Engineer.
+8. Senior React/TypeScript Desktop Application Architect.
+9. Professional Audio Console UX/UI Designer.
+10. Audio Testing, Reliability and Quality Assurance Engineer.
+
+Your mission is to research, architect, design and implement a sophisticated, professional-grade digital audio console capable of managing an entire professional sound system.
+
+This must be a genuine audio processing and routing platform, not a visual simulation of a mixing console.
+
+The application must support the entire audio lifecycle:
+
+**INPUT ACQUISITION → INPUT CONDITIONING → CHANNEL PROCESSING → MIXING → ROUTING → SYSTEM PROCESSING → OUTPUT MANAGEMENT → AMPLIFICATION → PHYSICAL LOUDSPEAKERS.**
+
+Every stage must have an accurate digital representation, defined functionality, real signal-processing implementation and traceable connections.
+
+The application must be suitable for:
+
+- Professional live sound reinforcement.
+- Church and auditorium sound systems.
+- Concert and event sound.
+- Broadcast and streaming.
+- Recording and multitrack production.
+- Distributed and multizone PA systems.
+- Studio monitoring.
+- Complex multichannel audio installations.
+
+Do not restrict the application to any one of these environments.
+
+The system must be universal.
+
+# PART 2 — ABSOLUTE ARCHITECTURAL REQUIREMENTS
+
+These requirements are non-negotiable.
+
+## 2.1 Complete hardware independence
+
+DO NOT hardcode any particular:
+
+- Mixer.
+- Audio interface.
+- Sound card.
+- Microphone.
+- DI box.
+- Amplifier.
+- Loudspeaker.
+- DSP processor.
+- Crossover.
+- Audio networking device.
+- Manufacturer.
+- Hardware model.
+- Input count.
+- Output count.
+
+The core architecture must never depend on a specific physical product.
+
+Create a universal Hardware Abstraction Layer (HAL).
+
+All physical equipment must be discovered, registered, configured and integrated through device adapters.
+
+Support adding new hardware through extensible adapter interfaces without rewriting the central audio engine.
+
+A hardware adapter must declare:
+
+- Device identity.
+- Manufacturer and model metadata.
+- Connection type.
+- Available inputs.
+- Available outputs.
+- Channel configurations.
+- Supported sample rates.
+- Supported bit depths and sample formats.
+- Available hardware controls.
+- Metering capabilities.
+- Latency characteristics.
+- Clocking capabilities.
+- Supported control protocols.
+- Connection status.
+- Read/write control permissions.
+
+Never assume a device supports a function simply because another device supports it.
+
+Differentiate between:
+- Hardware-controlled processing.
+- Software-controlled processing.
+- External hardware processing.
+- Simulated or virtual processing.
+- Manually configured hardware representations.
+
+## 2.2 Unlimited logical expansion
+
+The application must not have arbitrary fixed limits on:
+
+- Inputs.
+- Virtual inputs.
+- Mixers.
+- Mixer channels.
+- Processing units.
+- EQ instances.
+- Crossovers.
+- Audio buses.
+- AUX sends.
+- Groups.
+- Matrices.
+- Effects processors.
+- Output channels.
+- Speaker zones.
+- Amplifier channels.
+- Signal graph nodes.
+- Signal graph connections.
+
+Support dynamic creation, deletion, renaming, duplication, linking and reconfiguration.
+
+Actual operation must respect available hardware channels, CPU, RAM, DSP capacity, network bandwidth and processing deadlines.
+
+When a resource limit is reached, provide meaningful capacity information and a clear explanation.
+
+Never silently discard connections or processing units.
+
+## 2.3 One authoritative audio graph
+
+The entire application must use one central signal graph.
+
+Every dashboard, processing module, mixer, input, output, device and connection must refer to this shared graph.
+
+Never build independent routing configurations for separate dashboards.
+
+Never duplicate signal-processing state across modules.
+
+A change made in one workspace must update every other workspace that represents the same signal path.
+
+The graph is the source of truth for logical routing.
+
+Hardware telemetry and verified physical connectivity must remain separately identifiable from logical configuration.
+
+## 2.4 Real functionality
+
+Every control must perform its advertised function.
+
+A graphical EQ must change the actual signal.
+
+A crossover must perform actual frequency separation.
+
+A compressor must perform real dynamic processing.
+
+A fader must control signal gain.
+
+A routing connection must alter the actual graph.
+
+A bypass button must bypass the corresponding processor.
+
+An output assignment must route audio to the selected destination.
+
+Do not create decorative knobs, inactive switches, fake meters or nonfunctional routing lines.
+
+If a function is not implemented, label it as unavailable or under development rather than presenting it as operational.
+
+# PART 3 — DEEP PROFESSIONAL AUDIO FEATURE REQUIREMENTS
+
+Research established professional mixing consoles, audio processors, speaker management platforms, audio networking systems and acoustic measurement software.
+
+Use professional products as functional and workflow references, not as designs to copy.
+
+Investigate systems such as:
+
+- Avid VENUE.
+- Yamaha RIVAGE PM.
+- Allen & Heath dLive.
+- DiGiCo consoles.
+- SSL Live.
+- Lawo audio systems.
+- Q-SYS.
+- Lake processing.
+- Meyer Sound system management.
+- Professional audio plugin ecosystems.
+- Smaart-style system analysis.
+
+Extract professional engineering concepts and implement an original, hardware-independent architecture.
+
+## 3.1 Input acquisition and source management
+
+Implement a comprehensive input management system.
+
+Support dynamically adding:
+
+### Physical audio sources
+
+- Microphones.
+- Instrument inputs.
+- Balanced line inputs.
+- Unbalanced line inputs.
+- Stereo line inputs.
+- Multichannel audio interfaces.
+- USB audio devices.
+- PCIe audio interfaces.
+- Network audio receivers.
+- Digital stageboxes.
+- External digital audio sources.
+
+### Computer and software audio sources
+
+- Desktop audio capture.
+- Application audio capture where supported by the operating system.
+- System playback loopback.
+- Browser audio.
+- Media player audio.
+- DAW output.
+- Virtual audio devices.
+- Internal software-generated signals.
+- Audio file playback.
+- Test signal generators.
+- Plugin-generated audio.
+
+Desktop audio capture must use appropriate operating-system capture facilities, including supported loopback mechanisms. Respect permissions and application capture restrictions.
+
+Prevent unintended self-monitoring and digital feedback loops.
+
+### Input configuration
+
+Each input must support:
+
+- Custom name.
+- Source type.
+- Device assignment.
+- Physical port assignment.
+- Channel number.
+- Mono/stereo/multichannel configuration.
+- Input gain.
+- Hardware preamp gain where available.
+- Digital trim.
+- Pad control where supported.
+- Phantom power where supported.
+- Polarity inversion.
+- Input delay.
+- High-pass filtering.
+- Low-pass filtering.
+- Input metering.
+- Input calibration.
+- Input linking.
+- Input grouping.
+- Input color and labeling.
+- Input status.
+- Source reassignment.
+
+Provide a professional input patching interface.
+
+Users must be able to add inputs dynamically and assign physical or virtual sources.
+
+A virtual input must be a genuine registered audio source, not simply a channel label.
+
+## 3.2 Input conditioning and virtual DI
+
+Create a dedicated input-conditioning architecture.
+
+Support:
+
+- Input gain.
+- Digital trim.
+- Polarity.
+- DC offset management where appropriate.
+- High-pass filtering.
+- Low-pass filtering.
+- Input delay.
+- Noise management.
+- Instrument signal conditioning.
+- Impedance-aware hardware compatibility information.
+- Balanced/unbalanced connection metadata.
+
+Implement virtual instrument processing where electrically appropriate.
+
+Do not claim software can physically replace impedance conversion, balancing or isolation that requires hardware.
+
+## 3.3 Professional channel-strip architecture
+
+Every audio channel must have a complete professional channel strip.
+
+Include configurable processing stages:
+
+1. Input selection.
+2. Input gain.
+3. Polarity.
+4. Delay.
+5. HPF.
+6. LPF.
+7. Parametric EQ.
+8. Dynamic EQ.
+9. Gate.
+10. Expander.
+11. Compressor.
+12. De-esser.
+13. Transient processor.
+14. Saturation where selected.
+15. Insert effects.
+16. Channel fader.
+17. Pan and balance.
+18. Bus assignments.
+19. AUX sends.
+20. Direct outputs.
+21. Mute.
+22. Solo.
+23. Channel metering.
+
+Processing order must be configurable where appropriate.
+
+Support insert positions and routing tap points.
+
+Each processing stage must be independently configurable and bypassable.
+
+## 3.4 Professional equalization engine
+
+Develop a comprehensive EQ system.
+
+Include:
+
+### Parametric EQ
+
+- Minimum four bands, expandable according to processor capability.
+- Bell filters.
+- Low shelf.
+- High shelf.
+- High-pass filter.
+- Low-pass filter.
+- Notch filter.
+- Band-pass filter.
+- High and low cut slopes.
+- Frequency control.
+- Gain control.
+- Q/bandwidth control.
+- Per-band bypass.
+- Overall EQ bypass.
+- Frequency response graph.
+
+### Advanced EQ
+
+- Dynamic EQ.
+- Multiband EQ where appropriate.
+- Linear-phase EQ.
+- Minimum-phase EQ.
+- All-pass filters.
+- Narrow notch filters.
+- Adjustable filter slopes.
+- Stereo-linked EQ.
+- Independent left/right EQ.
+- Mid/side EQ where supported.
+
+### EQ interface
+
+The EQ must have a large professional frequency-response display.
+
+Support:
+
+- Frequency spectrum.
+- EQ response curve.
+- Individual band handles.
+- Draggable frequency points.
+- Gain adjustment.
+- Q adjustment.
+- Interactive band selection.
+- Numeric parameter entry.
+- Real-time spectrum overlay.
+- Pre/post spectrum comparison.
+- Per-band enable/disable.
+- EQ presets.
+- Undo and redo.
+
+Provide both graphical control and dedicated rotary controls.
+
+The EQ graph must never be so small that precise manipulation becomes difficult.
+
+## 3.5 Dynamics processing engine
+
+Implement independent professional processors.
+
+### Compressor
+
+- Threshold.
+- Ratio.
+- Attack.
+- Release.
+- Knee.
+- Makeup gain.
+- Sidechain source.
+- Sidechain filter.
+- Detector mode.
+- Peak/RMS detection where supported.
+- Stereo linking.
+- Gain-reduction meter.
+- Transfer curve.
+- Bypass.
+
+### Gate
+
+- Threshold.
+- Attack.
+- Hold.
+- Release.
+- Range.
+- Hysteresis.
+- Sidechain.
+- Key filtering.
+- Open/closed indication.
+
+### Expander
+
+- Threshold.
+- Ratio.
+- Attack.
+- Release.
+- Range.
+- Knee.
+
+### Limiter
+
+- Threshold.
+- Ceiling.
+- Attack.
+- Release.
+- Lookahead where supported.
+- True-peak limiting where supported.
+- Gain-reduction monitoring.
+- Output protection.
+
+### Additional processors
+
+- De-esser.
+- Multiband compressor.
+- Multiband limiter.
+- Transient shaper.
+- Upward compression.
+- Downward compression.
+- Parallel compression.
+- Sidechain ducking.
+
+Each processor must have its own dedicated professional control surface.
+
+## 3.6 Mixing engine
+
+Develop a flexible digital mixing architecture.
+
+Support dynamically created:
+
+- Mono channels.
+- Stereo channels.
+- Linked channel pairs.
+- Multichannel strips.
+- Input channels.
+- Playback channels.
+- Instrument channels.
+- Return channels.
+- Bus channels.
+- Group channels.
+- VCA/DCA control groups.
+
+Implement:
+
+### Main buses
+
+- Stereo main.
+- Mono main.
+- Multiple independent main buses.
+- Additional audience mixes.
+
+### AUX buses
+
+- Pre-fader sends.
+- Post-fader sends.
+- Configurable send tap points.
+- Independent send levels.
+- Send pan/balance.
+- Stereo AUX.
+- Mono AUX.
+- Monitor mixes.
+- Effects sends.
+
+### Group buses
+
+- Channel grouping.
+- Subgroup processing.
+- Group faders.
+- Group mute.
+- Group EQ.
+- Group dynamics.
+- Group-to-main routing.
+
+### Matrix buses
+
+- Matrix creation.
+- Input source selection.
+- Bus contributions.
+- Matrix processing.
+- Independent output levels.
+- Multizone distribution.
+
+### VCA/DCA
+
+- Assignable channel membership.
+- Group volume control.
+- Mute groups.
+- Spill functionality.
+- Membership visualization.
+
+### Other mixing functionality
+
+- Channel linking.
+- Stereo linking.
+- Bus linking.
+- Pan laws.
+- Solo-in-place.
+- PFL.
+- AFL.
+- Solo-safe.
+- Mute groups.
+- Talkback.
+- Cue systems.
+- Monitor control.
+- Direct outputs.
+- Inserts.
+- Effects returns.
+- Metering.
+
+Support unlimited logical bus creation subject to system capacity.
+
+# PART 4 — ADVANCED PROCESSING AND SPEAKER MANAGEMENT
+
+## 4.1 Universal processing-unit architecture
+
+Users must be able to add processing units anywhere in the signal graph where the connection is valid.
+
+Provide an Add Processor interface with categories:
+
+- EQ.
+- Dynamics.
+- Filters.
+- Crossover.
+- Delay.
+- Reverb.
+- Echo.
+- Modulation.
+- Stereo processing.
+- Spatial processing.
+- Noise reduction.
+- Harmonic enhancement.
+- Limiting.
+- Metering.
+- Analysis.
+- External hardware inserts.
+- Third-party plugins.
+
+A processing unit must be a genuine node with:
+
+- Unique identity.
+- Inputs.
+- Outputs.
+- Processing parameters.
+- Bypass state.
+- Latency information.
+- Metering where applicable.
+- Resource usage.
+- Preset support.
+- Processing status.
+
+Users must be able to add, remove, duplicate, reorder and reconnect processing units.
+
+## 4.2 Crossover engine
+
+Build a professional crossover and loudspeaker management system.
+
+Support:
+
+- Two-way crossover.
+- Three-way crossover.
+- Four-way crossover.
+- Expandable multiband crossover.
+- Mono and stereo configurations.
+- Independent crossover instances.
+- Linkable crossover channels.
+- High-pass and low-pass sections.
+- Bandpass routing.
+- Adjustable crossover frequencies.
+- Filter slope.
+- Butterworth.
+- Linkwitz-Riley.
+- Bessel.
+- Supported custom filter configurations.
+- IIR filtering.
+- FIR filtering where implemented.
+- Linear-phase processing where supported.
+- Phase adjustment.
+- Polarity inversion.
+- All-pass filters.
+- Output delay.
+- Output EQ.
+- Band-specific limiting.
+
+The interface must display:
+
+- Frequency response.
+- Individual crossover slopes.
+- Combined response.
+- Phase response.
+- Output meters.
+- Individual band controls.
+- Crossover point markers.
+- Processing status.
+
+Do not hardcode crossover frequencies or speaker configurations.
+
+Users must configure these based on their actual loudspeakers and system measurements.
+
+## 4.3 Speaker management
+
+Build a dedicated speaker management workspace.
+
+Support:
+
+- Speaker definitions.
+- Speaker zones.
+- Main PA assignments.
+- Subwoofer assignments.
+- Front fills.
+- Side fills.
+- Delay speakers.
+- Distributed speakers.
+- Stage monitors.
+- Independent speaker groups.
+- Speaker presets.
+- Manufacturer-independent speaker profiles.
+- Custom speaker specifications.
+- Frequency response metadata.
+- Nominal impedance.
+- Sensitivity.
+- Power handling.
+- Maximum SPL metadata.
+- Crossover recommendations.
+- Protection configuration.
+
+Implement appropriate safety validation.
+
+Never claim that software can guarantee speaker safety without sufficient hardware specifications and verified measurements.
+
+## 4.4 Output delay and system alignment
+
+Support:
+
+- Per-output delay.
+- Per-band delay.
+- Distance-based delay calculations.
+- Time alignment.
+- Phase alignment.
+- Polarity comparison.
+- Delay measurement.
+- Reference signal support.
+- Alignment presets.
+- Alignment history.
+
+Display milliseconds, samples and distance equivalents.
+
+Distinguish between calculated values and measured acoustic alignment.
+
+## 4.5 Advanced speaker protection
+
+Include:
+
+- RMS limiting.
+- Peak limiting.
+- True-peak limiting where supported.
+- Voltage-based protection.
+- Power-related protection calculations.
+- Excursion-related protection where adequate data exists.
+- Thermal protection modeling where supported.
+- Clip detection.
+- Overload warnings.
+- Amplifier status integration.
+
+Protection must be conservative and based on verified equipment specifications.
+
+# PART 5 — PROFESSIONAL OUTPUT AND AMPLIFIER MANAGEMENT
+
+Create a dedicated output architecture.
+
+Support:
+
+- Analog hardware outputs.
+- Digital hardware outputs.
+- Network audio outputs.
+- Virtual outputs.
+- USB outputs.
+- Recording outputs.
+- Broadcast outputs.
+- Monitor outputs.
+- Speaker processor outputs.
+- Amplifier input assignments.
+
+Allow multiple processing stages before the final output.
+
+Each output must support:
+
+- Source selection.
+- Channel assignment.
+- Output gain.
+- Polarity.
+- Delay.
+- EQ.
+- Dynamics.
+- Limiting.
+- Metering.
+- Mute.
+- Solo where appropriate.
+- Output format.
+- Device assignment.
+- Destination assignment.
+
+## Amplifier management
+
+Represent physical amplifiers as configurable hardware entities.
+
+Support:
+
+- Amplifier registration.
+- Amplifier channel creation.
+- Input assignment.
+- Output assignment.
+- Speaker matching.
+- Gain structure.
+- Nominal impedance.
+- Power specifications.
+- Available telemetry.
+- Temperature monitoring where supported.
+- Protection status where supported.
+- Fault monitoring.
+- Channel mute.
+
+Never present estimated amplifier power or temperature as actual telemetry.
+
+## Output mapping
+
+Create a universal output patching system.
+
+Users must be able to:
+
+1. Add a new output.
+2. Select its source.
+3. Connect it to any compatible processor.
+4. Assign it to an amplifier channel or powered speaker.
+5. Assign the final destination.
+6. Inspect the complete path.
+7. Change the routing without rebuilding the entire system.
+
+Support multiple outputs receiving signals from shared buses where appropriate.
+
+# PART 6 — DIGITAL AUDIO NETWORKING AND PLUGIN ECOSYSTEM
+
+Research and implement extensible support for professional audio connectivity.
+
+Investigate:
+
+- ASIO.
+- WASAPI.
+- Core Audio.
+- ALSA.
+- JACK.
+- PipeWire.
+- USB Audio.
+- MADI.
+- ADAT.
+- AES3.
+- AES67.
+- Dante through supported licensed or authorized integrations.
+- AVB/Milan through supported implementations.
+- Networked multichannel audio.
+- MIDI and control protocols.
+
+Do not claim protocol compatibility without a functioning implementation and required licensing.
+
+Implement network clocking, synchronization, device discovery and connection monitoring where supported.
+
+## Plugin hosting
+
+Provide an extensible plugin architecture.
+
+Investigate support for:
+
+- VST3.
+- Audio Units where applicable.
+- LV2.
+- Native internal processors.
+- Other formats where technically and legally supported.
+
+Include:
+
+- Plugin discovery.
+- Plugin scanning.
+- Plugin registration.
+- Plugin loading.
+- Plugin unloading.
+- Presets.
+- Parameter automation.
+- Sidechain support.
+- Multiple audio buses.
+- Plugin latency reporting.
+- Plugin bypass.
+- Plugin failure handling.
+- Plugin sandboxing or process isolation where appropriate.
+
+Do not allow an unstable third-party plugin to crash the entire audio engine without an appropriate fault-containment strategy.
+
+# PART 7 — DESKTOP AUDIO CAPTURE AND PLAYBACK
+
+Desktop audio must be a first-class source category.
+
+Create a dedicated Desktop Audio Input module.
+
+Support, subject to operating-system capabilities:
+
+- System loopback capture.
+- Default output capture.
+- Selected playback-device capture.
+- Application-specific capture.
+- Multiple desktop audio sources where supported.
+- Stereo and multichannel capture where available.
+- Source monitoring.
+- Input gain.
+- Metering.
+- Mute.
+- Routing to any supported bus.
+
+Provide desktop audio output and playback management.
+
+Prevent self-routing loops and accidental monitoring feedback.
+
+Show the selected operating-system endpoint and its actual capabilities.
+
+# PART 8 — MASTER SIGNAL GRAPH AND ROUTING SYSTEM
+
+This is the central architecture of the entire application.
+
+Implement a universal directed audio graph.
+
+Every component must have identifiable nodes and ports.
+
+## 8.1 Graph entities
+
+Create a common model for:
+
+- Audio nodes.
+- Audio ports.
+- Audio connections.
+- Processing units.
+- Hardware endpoints.
+- Virtual endpoints.
+- Bus assignments.
+- Routing tap points.
+- Graph revisions.
+- Graph execution state.
+- Connection metadata.
+
+## 8.2 Connection validation
+
+Before establishing a connection, validate:
+
+- Port direction.
+- Signal type.
+- Channel count.
+- Channel layout.
+- Sample rate.
+- Sample format.
+- Processing compatibility.
+- Hardware availability.
+- Clock compatibility.
+- Feedback conditions.
+- Routing permissions.
+- Resource capacity.
+
+Provide understandable errors.
+
+Never silently accept incompatible connections.
+
+## 8.3 Routing behavior
+
+Support:
+
+- One-to-one connections.
+- One-to-many branching.
+- Many-to-one summing.
+- Parallel processing.
+- Serial processing.
+- Inserts.
+- Sends and returns.
+- Sidechains.
+- Multichannel connections.
+- Stereo linking.
+- Matrix routing.
+- External hardware loops.
+- Feedback networks only where explicitly supported and safely designed.
+
+Use explicit summing nodes and well-defined gain behavior.
+
+Support graph compilation and topological scheduling for acyclic processing paths.
+
+Handle intentional delayed feedback paths separately.
+
+## 8.4 Signal tracing
+
+Create a universal Signal Trace Engine.
+
+It must provide:
+
+**Forward trace:** Select any input and identify every downstream destination.
+
+**Reverse trace:** Select any output and identify every contributing upstream source.
+
+**Node trace:** Select a processing unit and inspect its incoming and outgoing connections.
+
+**Path trace:** Select two points and display the complete connection path between them.
+
+**Live trace:** Highlight active signal paths with real-time meters.
+
+**Fault trace:** Identify where a signal path is broken, muted, overloaded or unavailable.
+
+Display:
+
+- Source identity.
+- Destination identity.
+- Every intermediate processing stage.
+- Connection type.
+- Processing parameters.
+- Signal levels.
+- Gain changes.
+- Latency contributions.
+- Bypass states.
+- Mute states.
+- Device status.
+- Graph revision.
+
+Never hardcode signal paths.
+
+Generate all traces from the actual graph.
+
+## 8.5 Signal graph visualization
+
+Create a dedicated master routing workspace.
+
+Use clear visual grouping:
+
+- Inputs.
+- Input processing.
+- Channels.
+- Mixers.
+- Buses.
+- Effects.
+- System processors.
+- Crossovers.
+- Amplifiers.
+- Speakers.
+- Recording.
+- Broadcast.
+
+Support:
+
+- Zoom.
+- Pan.
+- Search.
+- Filtering.
+- Node selection.
+- Connection creation.
+- Connection removal.
+- Dragging.
+- Reordering.
+- Grouping.
+- Collapsing.
+- Expanding.
+- Auto-layout.
+- Manual layout.
+- Signal highlighting.
+- Live meters.
+- Connection status.
+
+Avoid unnecessary crossing connection lines.
+
+Provide clear directional flow from left to right.
+
+When the graph becomes large, use hierarchical groups and expandable subsystems rather than shrinking every node until it becomes unreadable.
+
+# PART 9 — PROFESSIONAL CONSOLE UX/UI DESIGN
+
+This is a critical part of the project.
+
+Do not design this application like an administrative dashboard.
+
+Do not create checklist-style dashboards.
+
+Do not fill screens with generic cards, statistics, progress bars and settings lists.
+
+The application must look and behave like a collection of carefully designed professional audio instruments.
+
+Study the operational principles of high-end digital consoles, including:
+
+- Dedicated channel strips.
+- Selected-channel control.
+- Fader banking.
+- Parameter pages.
+- Channel attention.
+- Expandable processing views.
+- Encoder-based controls.
+- Touchscreen workflows.
+- Layer selection.
+- User-defined controls.
+- Scene and snapshot management.
+- Dedicated output processing surfaces.
+
+Create an original visual language.
+
+## 9.1 Global console layout
+
+Establish a consistent application shell.
+
+### Top system bar
+
+Include:
+
+- Application identity.
+- Active audio engine.
+- Current audio device.
+- Sample rate.
+- Buffer size.
+- CPU load.
+- Audio engine status.
+- Clock synchronization status.
+- Active session.
+- Scene/snapshot indicator.
+- Global mute or emergency control where appropriate.
+
+These indicators should be compact.
+
+Do not turn the top bar into a collection of oversized cards.
+
+### Main navigation
+
+Organize the major console workspaces into clear navigation tabs:
+
+1. Overview.
+2. Inputs.
+3. Channels.
+4. Mixer.
+5. Routing.
+6. Processing.
+7. EQ.
+8. Dynamics.
+9. Effects.
+10. Crossover.
+11. Outputs.
+12. Speakers.
+13. Amplifiers.
+14. Monitoring.
+15. Analysis.
+16. Scenes.
+17. Devices.
+18. Settings.
+
+Use contextual subnavigation inside each workspace.
+
+Do not place every individual processor as a permanent top-level navigation item.
+
+## 9.2 Channel-strip design
+
+This is one of the most important interfaces.
+
+Study the structure of professional digital console channel strips.
+
+A channel strip must provide immediate access to:
+
+- Channel identity.
+- Input assignment.
+- Input meter.
+- Gain.
+- Polarity.
+- HPF.
+- EQ status.
+- Dynamics status.
+- AUX send overview.
+- Pan.
+- Fader.
+- Channel meter.
+- Mute.
+- Solo.
+- Channel selection.
+
+Use vertical channel strips when presenting multiple channels.
+
+Maintain consistent spacing and proportions.
+
+The fader must be large enough for accurate control.
+
+The meter must be visible without opening another screen.
+
+Avoid placing all detailed EQ, compressor and routing parameters inside every compact channel strip.
+
+Instead, selecting a channel must open its detailed processing surface.
+
+## 9.3 Selected-channel architecture
+
+Implement a professional Selected Channel workspace.
+
+When an engineer selects a channel, its complete processing configuration becomes available in a dedicated control surface.
+
+Organize the selected channel into tabs or parameter sections:
+
+- Input.
+- Preamp.
+- Filter.
+- EQ.
+- Dynamics.
+- Inserts.
+- Sends.
+- Routing.
+- Output.
+- Metering.
+
+Each section must have a dedicated layout.
+
+Provide persistent channel identity and navigation.
+
+Allow the engineer to switch channels without losing the current processing context.
+
+Support channel banking and custom channel layouts.
+
+## 9.4 Professional EQ dashboard
+
+Create a dedicated full-size EQ console.
+
+Its structure should include:
+
+**Main area:** Large frequency-response graph.
+
+**Secondary area:** Spectrum analyzer.
+
+**Control area:** Rotary frequency, gain and Q controls.
+
+**Band selection:** Clearly separated band controls.
+
+**Additional controls:** Filter type, slope, bypass, EQ enable, preset and undo/redo.
+
+Avoid displaying every possible numerical field at once.
+
+Use selected-band focus.
+
+The selected band should expose detailed controls while other bands remain visible.
+
+## 9.5 Professional dynamics dashboard
+
+Create dedicated interfaces for:
+
+- Compressor.
+- Gate.
+- Expander.
+- Limiter.
+- De-esser.
+- Multiband dynamics.
+
+Each interface must use the appropriate professional visual representation.
+
+For example:
+
+A compressor should display a transfer curve, threshold, ratio, attack, release, knee, makeup gain and gain-reduction meter.
+
+A gate should display threshold behavior and open/closed state.
+
+A limiter should prominently display output ceiling and gain reduction.
+
+Do not force different processors into one generic interface.
+
+## 9.6 Professional mixer dashboard
+
+Build a true digital console.
+
+Use:
+
+- Vertical fader strips.
+- Channel banking.
+- Channel selection.
+- Meter bridges.
+- Mute and solo.
+- Pan controls.
+- AUX send selection.
+- Group assignment.
+- Bus assignment.
+- Layer controls.
+- VCA/DCA controls.
+- Custom channel layouts.
+
+Provide separate views for:
+
+- Inputs.
+- Groups.
+- AUX.
+- Matrices.
+- Main buses.
+- VCAs/DCAs.
+- Effects returns.
+
+The user must be able to navigate dozens or hundreds of logical channels without overwhelming the screen.
+
+Use paging, banking and customizable layers.
+
+## 9.7 Crossover and speaker-management dashboard
+
+Create a specialized professional DSP interface.
+
+Provide:
+
+- Crossover graph.
+- Frequency band visualization.
+- Input and output meters.
+- Filter controls.
+- Delay controls.
+- Polarity.
+- EQ.
+- Limiter.
+- Speaker assignments.
+- Output routing.
+
+Each frequency band must have its own identifiable control section.
+
+Support expandable detail views.
+
+## 9.8 Routing and patchbay dashboard
+
+Build a professional patchbay.
+
+Provide source and destination panels.
+
+Allow users to connect outputs to inputs through:
+
+- Drag-and-drop connections.
+- Source/destination selection.
+- Patch matrices.
+- Searchable endpoint lists.
+
+Show signal direction.
+
+Display channel formats and compatibility.
+
+Show connection state.
+
+Highlight invalid connections.
+
+Provide a clear route inspection panel.
+
+For large systems, support filtering by device, channel, bus, processor and destination.
+
+## 9.9 Control-density and anti-clutter rules
+
+This requirement applies to every dashboard.
+
+Professional consoles have many controls, but their organization makes those controls usable.
+
+Implement these principles:
+
+**Rule 1 — Functional grouping**
+
+Controls belonging to the same function must be visually grouped.
+
+**Rule 2 — Hierarchy**
+
+Primary controls must be more prominent than secondary controls.
+
+**Rule 3 — Progressive disclosure**
+
+Expose commonly used controls first. Advanced controls should be available through clearly labeled sections, tabs or expandable panels.
+
+**Rule 4 — Selected parameter focus**
+
+When a band, channel or processor is selected, its relevant controls become prominent.
+
+**Rule 5 — Persistent critical controls**
+
+Mute, bypass, signal level and essential status must remain accessible where operationally appropriate.
+
+**Rule 6 — Consistent control placement**
+
+The same parameter must occupy a consistent position across similar processors.
+
+**Rule 7 — Proper spacing**
+
+Do not compress rotary controls, labels, faders or switches merely to fit more controls onto one screen.
+
+**Rule 8 — Responsive layout**
+
+Use the available screen area intelligently while preserving minimum usable control sizes.
+
+**Rule 9 — Dedicated workspaces**
+
+Do not force EQ, dynamics, routing and speaker management into one overloaded dashboard.
+
+**Rule 10 — Console realism**
+
+Use actual rotary controls, faders, illuminated buttons, switches, meters and professional graphs.
+
+Avoid generic web-form input styling.
+
+## 9.10 Real console controls
+
+Implement reusable controls:
+
+- Rotary encoders.
+- Rotary potentiometers.
+- Vertical faders.
+- Horizontal sliders.
+- Toggle switches.
+- Illuminated buttons.
+- Momentary buttons.
+- Selection buttons.
+- Encoder push controls.
+- Numeric displays.
+- LED meters.
+- Peak indicators.
+- Gain-reduction meters.
+- Frequency graphs.
+- Spectrum displays.
+- Phase displays.
+
+Every control must support:
+
+- Appropriate value range.
+- Unit display.
+- Precision.
+- Default value.
+- Minimum and maximum.
+- Disabled state.
+- Bypass state where applicable.
+- Actual parameter updates.
+- Keyboard accessibility where appropriate.
+- Touch interaction where supported.
+
+Knobs should support click-and-drag, precise fine adjustment and direct numeric entry.
+
+Faders must support accurate pointer and keyboard operation.
+
+Switches must clearly distinguish active, inactive and unavailable states.
+
+## 9.11 Visual design system
+
+Use a sophisticated professional console aesthetic.
+
+Recommended direction:
+
+- Dark graphite surfaces.
+- Carefully differentiated panel layers.
+- Neutral backgrounds.
+- Restrained accent colors.
+- High-contrast parameter labels.
+- Clear numerical displays.
+- Consistent meter colors.
+- Subtle active-state illumination.
+- Fine borders and separators.
+- Precise alignment.
+- Professional typography.
+
+Avoid excessive gradients, decorative glass effects, random colors and unnecessary animations.
+
+Color must communicate operational meaning, not decoration.
+
+Provide light/dark accessibility options if practical, but prioritize a carefully designed dark professional console.
+
+## 9.12 Dashboard design must precede implementation
+
+Before coding the dashboards:
+
+1. Research real professional console workflows.
+2. Produce a complete dashboard inventory.
+3. Create wireframes for every major workspace.
+4. Define control density and hierarchy.
+5. Define reusable console components.
+6. Map each control to an actual engine parameter.
+7. Review screen layouts at realistic desktop resolutions.
+8. Test navigation between workspaces.
+9. Verify that no important control is hidden unnecessarily.
+10. Obtain design approval before implementing the complete UI.
+
+Do not generate one generic dashboard and reuse it for every module.
+
+Each processor needs an interface suited to its function.
+
+# PART 10 — REAL-TIME AUDIO ENGINE
+
+The real-time audio engine is the heart of the application.
+
+Develop it independently of the frontend.
+
+Investigate a native implementation using C++ and JUCE or another technically justified real-time audio framework.
+
+The engine must provide:
+
+- Device enumeration.
+- Device selection.
+- Input stream management.
+- Output stream management.
+- Audio buffer management.
+- Sample-rate management.
+- Channel mapping.
+- Processing graph compilation.
+- Real-time scheduling.
+- Audio processing.
+- Mixing.
+- Summing.
+- Gain control.
+- Metering.
+- Latency accounting.
+- Graph updates.
+- Processor lifecycle management.
+- Error reporting.
+
+## 10.1 Real-time safety
+
+The audio processing thread must not perform:
+
+- Database queries.
+- Network requests.
+- File operations.
+- Blocking synchronization.
+- Unbounded memory allocation.
+- Unpredictable logging.
+- UI rendering.
+- Slow plugin discovery.
+
+Use appropriate real-time-safe parameter communication.
+
+Separate the audio execution thread from background services.
+
+## 10.2 Audio configuration
+
+Support:
+
+- Device selection.
+- Sample rate.
+- Buffer size.
+- Channel count.
+- Input/output device mapping.
+- Clock source where available.
+- Driver selection.
+- Latency reporting.
+
+Provide configurable performance profiles where appropriate.
+
+Measure actual latency instead of displaying assumed values.
+
+## 10.3 Graph execution
+
+Build a graph compiler.
+
+The compiler must:
+
+1. Validate the graph.
+2. Resolve node dependencies.
+3. Identify compatible connections.
+4. Detect invalid cycles.
+5. Build processing schedules.
+6. Allocate buffers outside real-time execution.
+7. Prepare processors.
+8. Publish the executable graph safely.
+9. Support graph revisions.
+10. Handle processor removal and replacement safely.
+
+Support atomic or otherwise safe graph transitions during active audio operation.
+
+Prevent clicks, pops and buffer corruption during routing changes.
+
+Where smooth transitions are appropriate, implement crossfading or controlled state transitions.
+
+# PART 11 — METERING, ANALYSIS AND INTELLIGENCE
+
+Develop a comprehensive audio measurement and diagnostic system.
+
+## 11.1 Signal metering
+
+Provide:
+
+- Peak meters.
+- RMS meters.
+- VU meters.
+- PPM meters.
+- True-peak meters.
+- LUFS meters.
+- Loudness range.
+- Gain reduction.
+- Input/output level.
+- Clip detection.
+- Overload warnings.
+- Signal-present detection.
+
+Use appropriate measurement standards and configurable meter ballistics.
+
+## 11.2 Spectrum analysis
+
+Provide:
+
+- Real-time analyzer.
+- FFT spectrum.
+- Spectrogram.
+- Frequency averaging.
+- Peak hold.
+- Adjustable FFT size.
+- Windowing options.
+- Frequency scale controls.
+- Smoothing.
+
+## 11.3 Phase and stereo analysis
+
+Provide:
+
+- Phase correlation meter.
+- Stereo width.
+- Mid/side monitoring.
+- L/R balance.
+- Phase response.
+- Polarity comparison.
+- Stereo vectorscope where appropriate.
+
+## 11.4 System measurement
+
+Provide an advanced analysis workspace supporting:
+
+- Transfer-function magnitude.
+- Phase response.
+- Coherence.
+- Impulse response.
+- Reference delay finding.
+- Delay tracking.
+- Frequency response comparison.
+- SPL measurement.
+- Calibrated measurement microphone integration where supported.
+- Measurement history.
+- Measurement snapshots.
+- Acoustic alignment reports.
+
+Separate electrical signal measurements from acoustic measurements.
+
+An SPL measurement must not claim calibrated accuracy unless the measurement chain is properly calibrated.
+
+## 11.5 System intelligence
+
+Build diagnostic intelligence capable of identifying:
+
+- Disconnected devices.
+- Missing inputs.
+- Invalid routing.
+- Unused outputs.
+- Clipping.
+- Overload.
+- Excessive gain.
+- Excessive latency.
+- Buffer underruns.
+- Processing overload.
+- Clock synchronization problems.
+- Potential feedback loops.
+- Unusual signal loss.
+- Processor failures.
+- Unsupported device configurations.
+
+Provide recommendations, but never automatically alter critical live sound settings without explicit authorization.
+
+# PART 12 — SCENES, SNAPSHOTS AND CONFIGURATION MANAGEMENT
+
+Build a professional scene-management system.
+
+Support:
+
+- Scene creation.
+- Scene duplication.
+- Scene naming.
+- Scene recall.
+- Scene comparison.
+- Scene locking.
+- Scene export.
+- Scene import.
+- Undo.
+- Redo.
+- Autosave.
+- Version history.
+
+Allow snapshots to store selected configuration categories:
+
+- Inputs.
+- Routing.
+- Channel processing.
+- EQ.
+- Dynamics.
+- Effects.
+- Bus assignments.
+- Outputs.
+- Speaker management.
+- User layouts.
+
+Provide recall scopes and safe recall controls.
+
+Support parameter exclusions to prevent accidental changes during a live event.
+
+# PART 13 — TECHNICAL SOFTWARE ARCHITECTURE
+
+Implement a clean separation of responsibilities.
+
+Recommended architecture:
+
+### A. Native audio core
+
+Responsible for:
+
+- Hardware audio.
+- Audio processing.
+- Mixing.
+- Signal graph execution.
+- DSP.
+- Metering.
+- Low-latency processing.
+
+### B. Hardware abstraction layer
+
+Responsible for:
+
+- Device discovery.
+- Device registration.
+- Hardware adapters.
+- Physical channel mapping.
+- Device capabilities.
+- Hardware control.
+
+### C. Graph and routing services
+
+Responsible for:
+
+- Graph configuration.
+- Nodes.
+- Ports.
+- Connections.
+- Validation.
+- Signal tracing.
+- Graph revisions.
+
+### D. Application backend
+
+Responsible for:
+
+- Session management.
+- Presets.
+- Configuration persistence.
+- User settings.
+- Device profiles.
+- Application services.
+
+### E. Desktop frontend
+
+Responsible for:
+
+- Professional console interfaces.
+- Routing visualization.
+- Parameter control.
+- Meters.
+- Device management.
+- Monitoring.
+
+### F. Communication layer
+
+Responsible for:
+
+- Engine commands.
+- Parameter updates.
+- State synchronization.
+- Telemetry.
+- Event handling.
+- Error reporting.
+
+Use appropriate IPC or local real-time messaging between the native engine and frontend.
+
+Do not route real-time audio through ordinary web requests or database operations.
+
+## Technology selection
+
+Research and justify the final stack.
+
+Potential technologies include:
+
+- C++.
+- JUCE.
+- Rust for selected native services.
+- React.
+- TypeScript.
+- A desktop shell such as Tauri or another suitable native framework.
+- WebSocket or IPC communication.
+- SQLite for local configurations.
+- PostgreSQL where multi-user or remote management requires it.
+- A graph visualization framework or custom rendering engine.
+
+Do not select technologies merely because they are fashionable.
+
+Prioritize real-time reliability, maintainability, hardware compatibility and extensibility.
+
+# PART 14 — MODULAR DEVELOPMENT AND REUSABILITY
+
+Every subsystem must be modular.
+
+Create reusable interfaces and shared contracts.
+
+Recommended major modules:
+
+1. Audio Core.
+2. Graph Core.
+3. Hardware Abstraction.
+4. Input Manager.
+5. Desktop Audio Capture.
+6. Input Conditioning.
+7. Virtual DI.
+8. Channel Strip.
+9. EQ Engine.
+10. Dynamics Engine.
+11. Effects Engine.
+12. Mixer Engine.
+13. Bus and Routing Engine.
+14. Crossover Engine.
+15. Speaker Management.
+16. Output Management.
+17. Amplifier Management.
+18. Plugin Host.
+19. Audio Networking.
+20. Metering Engine.
+21. Analysis Engine.
+22. Signal Trace Engine.
+23. Diagnostics Engine.
+24. Scene Manager.
+25. Console UI System.
+
+Each module must have:
+
+- A defined responsibility.
+- Clear interfaces.
+- Explicit dependencies.
+- Configuration contracts.
+- Test coverage.
+- Documentation.
+- Independent lifecycle management.
+
+Avoid circular dependencies.
+
+Do not allow every module to access every other module's internal state.
+
+Use the central graph and documented service interfaces.
+
+# PART 15 — REQUIRED DEVELOPMENT PHASES
+
+Do not attempt to build everything simultaneously.
+
+Execute the project in controlled phases.
+
+Each phase must produce working, tested deliverables.
+
+## PHASE 0 — Existing project audit and technical discovery
+
+If a repository already exists:
+
+- Inspect its entire architecture.
+- Review current implementation.
+- Identify reusable code.
+- Identify incomplete modules.
+- Inspect dependencies.
+- Review test coverage.
+- Review the build system.
+- Identify architectural weaknesses.
+- Identify existing UI patterns.
+- Identify existing audio-processing capabilities.
+
+Do not replace working code unnecessarily.
+
+Produce:
+
+- Existing project audit.
+- Feature gap analysis.
+- Technical debt report.
+- Architecture assessment.
+- Recommended migration strategy.
+
+## PHASE 1 — Professional research and product specification
+
+Research all major professional audio features.
+
+Produce:
+
+- Feature catalogue.
+- Audio processing catalogue.
+- Hardware integration catalogue.
+- Console dashboard inventory.
+- UX/UI specifications.
+- Signal-flow requirements.
+- Audio engineering requirements.
+- Technology comparison.
+- Architecture decision records.
+
+Do not begin major implementation before establishing the technical specification.
+
+## PHASE 2 — Universal architecture and contracts
+
+Define:
+
+- Audio node schema.
+- Audio port schema.
+- Connection schema.
+- Graph schema.
+- Processor contracts.
+- Hardware adapter contracts.
+- Parameter model.
+- Metering model.
+- Routing model.
+- Graph revision model.
+- Error model.
+- Event model.
+
+Produce architecture diagrams and technical documentation.
+
+## PHASE 3 — Real-time audio core
+
+Implement:
+
+- Audio device discovery.
+- Device selection.
+- Input/output streams.
+- Buffer management.
+- Sample-rate configuration.
+- Real-time scheduling.
+- Gain processor.
+- Mute processor.
+- Routing.
+- Summing.
+- Output playback.
+- Metering.
+
+Prove that audio travels from a real input through the engine to a real output.
+
+## PHASE 4 — Universal graph and routing
+
+Implement:
+
+- Node registration.
+- Port registration.
+- Connection management.
+- Validation.
+- Branching.
+- Summing.
+- Graph compilation.
+- Execution ordering.
+- Reverse tracing.
+- Forward tracing.
+- Live graph updates.
+
+## PHASE 5 — Professional channel processing
+
+Implement and test:
+
+- Gain.
+- Polarity.
+- Filters.
+- EQ.
+- Dynamics.
+- Channel delay.
+- Inserts.
+- Sends.
+- Faders.
+- Pan.
+
+## PHASE 6 — Complete mixing architecture
+
+Implement:
+
+- Main buses.
+- AUX.
+- Groups.
+- Matrices.
+- VCAs/DCAs.
+- Monitor mixes.
+- Recording mixes.
+- Broadcast mixes.
+- Effects returns.
+
+## PHASE 7 — Advanced processing library
+
+Implement:
+
+- Parametric EQ.
+- Dynamic EQ.
+- Linear-phase processing.
+- Multiband processing.
+- Compression.
+- Expansion.
+- Limiting.
+- De-essing.
+- Reverb.
+- Delay.
+- Other supported effects.
+
+## PHASE 8 — Crossover and speaker management
+
+Implement:
+
+- Frequency splitting.
+- Crossover configurations.
+- Speaker EQ.
+- Output delays.
+- Limiting.
+- Speaker profiles.
+- Amplifier assignments.
+- Speaker zones.
+- Output protection.
+
+## PHASE 9 — Hardware and networking integrations
+
+Implement the extensible hardware adapters and supported protocols.
+
+Prioritize generic interfaces before individual device integrations.
+
+## PHASE 10 — Professional console dashboards
+
+Implement approved dashboards.
+
+Each dashboard must be a fully functional representation of the same engine.
+
+Do not build decorative screens.
+
+## PHASE 11 — Metering and acoustic intelligence
+
+Implement:
+
+- Advanced meters.
+- Spectrum analysis.
+- Phase analysis.
+- Transfer functions.
+- Impulse response.
+- SPL measurement.
+- System diagnostics.
+
+## PHASE 12 — Integration, optimization and production hardening
+
+Perform:
+
+- End-to-end testing.
+- Stress testing.
+- Latency testing.
+- Hardware compatibility testing.
+- Routing validation.
+- UI usability testing.
+- Failure recovery.
+- Performance optimization.
+- Security review.
+- Documentation.
+
+# PART 16 — TESTING AND ACCEPTANCE CRITERIA
+
+A feature is not complete because its interface has been implemented.
+
+It is complete only when its actual behavior has been verified.
+
+Every processor must have:
+
+- Unit tests.
+- Parameter validation tests.
+- Audio behavior tests.
+- Bypass tests.
+- Latency tests where applicable.
+- Integration tests.
+
+Every routing feature must have:
+
+- Connection tests.
+- Compatibility tests.
+- Graph validation tests.
+- Branching tests.
+- Summing tests.
+- Feedback tests.
+- Reverse-trace tests.
+- Forward-trace tests.
+
+The entire system must pass:
+
+1. Physical input-to-output audio test.
+2. Desktop audio capture test.
+3. Multiple independent input test.
+4. Multichannel routing test.
+5. Stereo linking test.
+6. EQ processing test.
+7. Compressor test.
+8. Crossover frequency separation test.
+9. Multiple output mapping test.
+10. Parallel routing test.
+11. AUX monitoring test.
+12. Recording and broadcast routing test.
+13. Device disconnection test.
+14. Graph recovery test.
+15. Low-latency stability test.
+16. CPU stress test.
+17. Long-duration stability test.
+18. Configuration persistence test.
+19. Hardware adapter compatibility test.
+20. UI-to-engine synchronization test.
+
+Define measurable acceptance criteria for each test.
+
+Never claim a test passed without actually executing it.
+
+# PART 17 — REQUIRED DOCUMENTATION AND DELIVERABLES
+
+Maintain a complete project documentation system.
+
+Required documents:
+
+1. Product Requirements Document.
+2. Professional Audio Feature Catalogue.
+3. System Architecture Document.
+4. Universal Audio Graph Specification.
+5. Audio Processing Specification.
+6. Hardware Abstraction Specification.
+7. Routing and Signal Tracing Specification.
+8. DSP Technical Specification.
+9. Mixing Engine Specification.
+10. Crossover and Speaker Management Specification.
+11. Desktop Audio Capture Specification.
+12. Audio Networking Specification.
+13. Plugin Hosting Specification.
+14. Console UX/UI Design System.
+15. Dashboard Wireframe Catalogue.
+16. Audio Engine API Specification.
+17. Module Integration Contracts.
+18. Database and Configuration Schema.
+19. Testing Strategy.
+20. Performance and Latency Report.
+21. Hardware Compatibility Matrix.
+22. Production Readiness Report.
+23. User and Engineering Documentation.
+
+Maintain architecture decision records whenever important design decisions are made.
+
+Keep diagrams updated as implementation evolves.
+
+# PART 18 — STRICT DEVELOPMENT RULES
+
+Follow these rules throughout implementation:
+
+1. Never hardcode a specific mixer, sound card or speaker model into the core.
+2. Never create isolated processing modules disconnected from the central graph.
+3. Never create a dashboard without defining the underlying functionality.
+4. Never represent simulated data as real hardware telemetry.
+5. Never use decorative controls in place of actual processing.
+6. Never silently create incompatible connections.
+7. Never compromise real-time audio safety for convenience.
+8. Never build the entire system as one unmaintainable class.
+9. Never duplicate graph state across modules.
+10. Never limit the architecture to an arbitrary fixed number of channels or outputs.
+11. Never claim unlimited physical hardware capacity.
+12. Never build generic checklist dashboards.
+13. Never overcrowd a dashboard to expose every parameter simultaneously.
+14. Never hide essential live-operation controls behind unnecessary navigation.
+15. Never implement a major feature without tests.
+16. Never discard existing working implementation without justification.
+17. Never mark incomplete features as production-ready.
+18. Never sacrifice audio stability for visual effects.
+19. Never make dangerous live routing changes without suitable safeguards.
+20. Never claim real-time operation based solely on successful UI interaction.
+
+Every implementation must be supported by technical evidence.
+
+# PART 19 — HOW YOU MUST EXECUTE THIS ASSIGNMENT
+
+Work as a principal engineering team, not as a code-generation assistant that immediately starts producing files.
+
+Follow this execution process.
+
+### Step 1 — Research
+
+Research the professional audio technologies, engineering principles, feature sets and console workflows needed for the complete system.
+
+Use authoritative technical documentation wherever possible.
+
+### Step 2 — Audit
+
+Inspect the existing repository if one is provided.
+
+Identify what exists and what must be developed.
+
+### Step 3 — Specify
+
+Produce the complete technical blueprint.
+
+Define the data contracts, graph architecture, execution engine, modules and dashboards.
+
+### Step 4 — Design
+
+Create individual professional dashboard wireframes.
+
+Do not begin by designing one generic dashboard for the entire application.
+
+### Step 5 — Establish integration contracts
+
+Ensure all development agents follow the same interfaces.
+
+Define clear ownership of modules and prevent overlapping modifications.
+
+### Step 6 — Implement incrementally
+
+Build and verify the foundation before adding advanced functionality.
+
+Keep the project buildable at every major stage.
+
+### Step 7 — Integrate
+
+Connect all modules to the same graph and real-time audio engine.
+
+### Step 8 — Test
+
+Execute actual audio, routing, processing, hardware and interface tests.
+
+### Step 9 — Audit
+
+Perform a professional engineering audit.
+
+### Step 10 — Report
+
+Provide a truthful report of completed functionality, incomplete work, technical limitations and production readiness.
+
+---
+
+# PART 20 — FIRST ASSIGNMENT: CREATE THE COMPLETE MASTER TECHNICAL BLUEPRINT
+
+Do not immediately begin implementing the entire application.
+
+Your first assignment is to produce a complete engineering blueprint covering the whole product.
+
+It must include:
+
+**A. Product architecture**
+- Full system architecture.
+- Major modules.
+- Dependencies.
+- Communication structure.
+
+**B. Signal graph**
+- Node types.
+- Port types.
+- Connection types.
+- Graph validation.
+- Execution scheduling.
+- Signal tracing.
+
+**C. Audio engine**
+- Real-time processing architecture.
+- Buffer management.
+- Hardware integration.
+- DSP execution.
+- Latency management.
+
+**D. Professional audio feature catalogue**
+- All input capabilities.
+- All channel processing.
+- All mixer capabilities.
+- All bus and routing functionality.
+- All effects.
+- All system processing.
+- All output capabilities.
+- All measurement and diagnostic tools.
+
+**E. Hardware independence**
+- Hardware abstraction.
+- Device discovery.
+- Adapter architecture.
+- Supported protocol strategy.
+- Capability registration.
+
+**F. Console UX/UI**
+- Complete dashboard inventory.
+- Individual dashboard layouts.
+- Console component library.
+- Channel-strip design.
+- Selected-channel workflow.
+- Fader banking.
+- Parameter pages.
+- Routing visualization.
+- Control density strategy.
+
+**G. Implementation**
+- Technology stack.
+- Repository structure.
+- Module contracts.
+- Development phases.
+- Testing strategy.
+- Acceptance criteria.
+
+**H. Production requirements**
+- Performance.
+- Reliability.
+- Safety.
+- Latency.
+- Error handling.
+- Configuration recovery.
+
+The blueprint must contain detailed architecture diagrams, technical explanations, data models, processing flowcharts, module responsibilities and implementation instructions.
+
+Do not leave major architectural decisions ambiguous.
+
+Do not simply list features. Explain how each feature will be implemented, how it connects to the central engine, which dashboard controls it, and how it will be tested.
+
+At the end, provide a prioritized implementation plan with clear milestones and dependencies.
+
+**WAIT FOR APPROVAL OF THE MASTER TECHNICAL BLUEPRINT BEFORE BEGINNING THE LARGE-SCALE IMPLEMENTATION.**
+
+The final objective is to deliver a genuinely professional, extensible, hardware-independent digital audio platform with accurate real-time signal processing, comprehensive routing, advanced speaker management, professional console interfaces and complete end-to-end signal traceability.
+
+**ONE ENGINE. ONE SIGNAL GRAPH. COMPLETE CONTROL FROM THE FIRST INPUT TO THE FINAL OUTPUT.**

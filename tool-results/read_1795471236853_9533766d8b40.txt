@@ -1,0 +1,825 @@
+     1→     1→"use client";
+     2→     2→/**
+     3→     3→ * OVERVIEW — the console's front panel, designed after the reference DSP
+     4→     4→ * engine dashboard: LEFT channel rack · CENTRAL processing chain wired by a
+     5→     5→ * glowing signal path (operating on the selected channel) · RIGHT telemetry
+     6→     6→ * rack. Every value is live engine telemetry — no decorative data.
+     7→     7→ */
+     8→     8→import { useEffect, useRef, useState } from "react";
+     9→     9→import { AlertTriangle, ChevronRight, Power } from "lucide-react";
+    10→    10→import { getEngine } from "@/lib/audio/engine";
+    11→    11→import { geqResponseDb } from "@/lib/audio/geq31";
+    12→    12→import { cascadeMagnitudeDb, dbToGain, freqLabel } from "@/lib/audio/dsp";
+    13→    13→import { useConsole } from "@/store/consoleStore";
+    14→    14→import { useEngineStats } from "@/components/console/hooks/useEngineStats";
+    15→    15→import { LevelMeter, Knob, MeterBridge } from "@/components/console/controls";
+    16→    16→import { Pill, ArcGauge, Sparkline, SignalFlow, LcdNumber, RackModule, SegBar } from "@/components/console/rack";
+    17→    17→import type { SerializedConsole } from "@/store/consoleStore";
+    18→    18→
+    19→    19→interface SceneDto {
+    20→    20→  id: string;
+    21→    21→  name: string;
+    22→    22→  category: string;
+    23→    23→  dataParsed: SerializedConsole | null;
+    24→    24→}
+    25→    25→
+    26→    26→export default function OverviewWorkspace() {
+    27→    27→  const engineStarted = useConsole((s) => s.engineStarted);
+    28→    28→  const startEngine = useConsole((s) => s.startEngine);
+    29→    29→  const channels = useConsole((s) => s.channels);
+    30→    30→  const buses = useConsole((s) => s.buses);
+    31→    31→  const geqInstances = useConsole((s) => s.geqInstances);
+    32→    32→  const selectedId = useConsole((s) => s.selectedChannel);
+    33→    33→  const selectChannel = useConsole((s) => s.selectChannel);
+    34→    34→  const setWorkspace = useConsole((s) => s.setWorkspace);
+    35→    35→  const activeScene = useConsole((s) => s.activeSceneName);
+    36→    36→  const ch = channels.find((c) => c.id === selectedId) ?? channels[0];
+    37→    37→  const stats = useEngineStats(true);
+    38→    38→
+    39→    39→  /** Human-readable live source status for a channel */
+    40→    40→  const sourceStatus = (c: { source: string; inputLabel: string | null; hasFile: boolean }): string => {
+    41→    41→    if (c.source === "open") return "OPEN · NO INPUT";
+    42→    42→    if (c.source === "live") return `LIVE · ${c.inputLabel ?? "HARDWARE"}`;
+    43→    43→    if (c.source === "file") return c.hasFile ? "FILE PLAYER" : "FILE · NOT LOADED";
+    44→    44→    return c.source.toUpperCase();
+    45→    45→  };
+    46→    46→
+    47→    47→  const [scenes, setScenes] = useState<SceneDto[] | null>(null);
+    48→    48→  useEffect(() => {
+    49→    49→    let alive = true;
+    50→    50→    fetch("/api/scenes")
+    51→    51→      .then((r) => r.json())
+    52→    52→      .then((d) => alive && setScenes((d.scenes ?? []).slice(0, 6)))
+    53→    53→      .catch(() => alive && setScenes([]));
+    54→    54→    return () => {
+    55→    55→      alive = false;
+    56→    56→    };
+    57→    57→  }, []);
+    58→    58→
+    59→    59→  return (
+    60→    60→    <div className="p-3 space-y-3">
+    61→    61→      {!engineStarted && (
+    62→    62→        <button
+    63→    63→          onClick={() => void startEngine()}
+    64→    64→          className="module w-full px-4 h-10 flex items-center gap-3 hover:brightness-110"
+    65→    65→        >
+    66→    66→          <Power size={14} className="text-[var(--sig-warn)] console-blink" />
+    67→    67→          <span className="text-[11px] font-bold tracking-[0.18em] text-[var(--console-text)]">
+    68→    68→            AUDIO ENGINE OFFLINE
+    69→    69→          </span>
+    70→    70→          <span className="text-[9px] tracking-wider text-[var(--console-text-faint)]">
+    71→    71→            controls are staged — one click powers the DSP chain (browser gesture policy)
+    72→    72→          </span>
+    73→    73→          <div className="flex-1" />
+    74→    74→          <span className="pill pill-active !text-[10px]">START ENGINE</span>
+    75→    75→        </button>
+    76→    76→      )}
+    77→    77→
+    78→    78→      <div className="grid grid-cols-1 xl:grid-cols-[250px_1fr_272px] gap-3 items-start">
+    79→    79→        {/* ================= LEFT — INPUT RACK ================= */}
+    80→    80→        <RackModule
+    81→    81→          title="Inputs"
+    82→    82→          sub={`${channels.length} channels · click to attention`}
+    83→    83→          right={<span className="console-num text-[8px] text-[var(--console-text-faint)]">RACK A</span>}
+    84→    84→        >
+    85→    85→          <div className="space-y-1.5 max-h-[430px] overflow-y-auto console-scroll pr-0.5">
+    86→    86→            {channels.map((c, i) => (
+    87→    87→              <ChannelCard
+    88→    88→                key={c.id}
+    89→    89→                index={i + 1}
+    90→    90→                chId={c.id}
+    91→    91→                name={c.name}
+    92→    92→                color={c.color}
+    93→    93→                selected={c.id === ch?.id}
+    94→    94→                muted={c.mute}
+    95→    95→                onSelect={() => selectChannel(c.id)}
+    96→    96→              />
+    97→    97→            ))}
+    98→    98→          </div>
+    99→    99→          {/* system status legend */}
+   100→   100→          <div className="border-t border-[var(--console-border)] mt-2 pt-2 flex flex-wrap gap-1.5">
+   101→   101→            <Pill state="active" label="Active" />
+   102→   102→            <Pill state="bypassed" label="Bypassed" />
+   103→   103→            <Pill state="warning" label="Warning" />
+   104→   104→          </div>
+   105→   105→        </RackModule>
+   106→   106→
+   107→   107→        {/* ================= CENTER — DSP CHAIN ================= */}
+   108→   108→        <RackModule
+   109→   109→          title="Central DSP Processing Chain"
+   110→   110→          sub={ch ? `Selected channel · ${ch.name.toUpperCase()} — ${sourceStatus(ch)}` : "no channel — patch a live input"}
+   111→   111→          right={
+   112→   112→            <Pill
+   113→   113→              state={engineStarted ? "active" : "warning"}
+   114→   114→              label={engineStarted ? "ENGINE LIVE" : "ENGINE OFF"}
+   115→   115→              blink={!engineStarted}
+   116→   116→            />
+   117→   117→          }
+   118→   118→        >
+   119→   119→          {ch && (
+   120→   120→            <>
+   121→   121→              {/* module columns — 6 units in one dense row on desktop */}
+   122→   122→              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-1.5">
+   123→   123→                {/* 1 — INPUT CONDITIONING */}
+   124→   124→                <RackModule
+   125→   125→                  title="Input Cond."
+   126→   126→                  sub={`TRIM ${ch.trim >= 0 ? "+" : ""}${ch.trim.toFixed(1)} dB`}
+   127→   127→                  className="min-h-[150px]"
+   128→   128→                  onClick={() => setWorkspace("channel")}
+   129→   129→                  right={<Pill state={ch.source !== "open" ? "active" : "off"} label={ch.source !== "open" ? "On" : "Open"} />}
+   130→   130→                >
+   131→   131→                  <div className="flex flex-col items-center gap-1.5">
+   132→   132→                    <ArcGauge
+   133→   133→                      value={engineStarted ? Math.min(0, 20 * Math.log10(Math.max(getLevelPeak(ch.id), 1e-4))) : -60}
+   134→   134→                      min={-60}
+   135→   135→                      max={0}
+   136→   136→                      unit="dB"
+   137→   137→                      label="INPUT LEVEL"
+   138→   138→                      size={86}
+   139→   139→                      fmt={(v) => (v <= -59.5 ? "-inf" : v.toFixed(1))}
+   140→   140→                    />
+   141→   141→                    <Knob
+   142→   142→                      size="sm"
+   143→   143→                      label="TRIM"
+   144→   144→                      unit="dB"
+   145→   145→                      value={ch.trim}
+   146→   146→                      min={-24}
+   147→   147→                      max={24}
+   148→   148→                      defaultValue={0}
+   149→   149→                      bipolar
+   150→   150→                      onChange={(v) => useConsole.getState().updateChannel(ch.id, { trim: v })}
+   151→   151→                      fmt={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`}
+   152→   152→                    />
+   153→   153→                  </div>
+   154→   154→                </RackModule>
+   155→   155→
+   156→   156→                {/* 2 — 31-BAND EQ */}
+   157→   157→                <RackModule
+   158→   158→                  title="31-Band EQ"
+   159→   159→                  sub={ch.geqInstanceId ? geqInstances.find((g) => g.id === ch.geqInstanceId)?.name ?? "—" : "no instance"}
+   160→   160→                  className="min-h-[150px]"
+   161→   161→                  onClick={() => setWorkspace("geq")}
+   162→   162→                  right={
+   163→   163→                    <Pill
+   164→   164→                      state={!ch.geqInstanceId || geqInstances.find((g) => g.id === ch.geqInstanceId)?.bypass ? "bypassed" : "active"}
+   165→   165→                      label={!ch.geqInstanceId ? "Bypass" : geqInstances.find((g) => g.id === ch.geqInstanceId)?.bypass ? "Bypassed" : "Active"}
+   166→   166→                    />
+   167→   167→                  }
+   168→   168→                >
+   169→   169→                  <EqThumb chId={ch.id} />
+   170→   170→                  <div className="mt-1.5 flex items-center justify-between">
+   171→   171→                    <span className="console-num text-[8px] text-[var(--console-text-faint)]">20Hz–20kHz</span>
+   172→   172→                    <span className="console-num text-[8px]" style={{ color: "var(--sig-cyan)" }}>
+   173→   173→                      {ch.geqInstanceId ? "ISO 1/3-OCT ×31" : "ASSIGN →"}
+   174→   174→                    </span>
+   175→   175→                  </div>
+   176→   176→                </RackModule>
+   177→   177→
+   178→   178→                {/* 3 — DYNAMICS */}
+   179→   179→                <RackModule
+   180→   180→                  title="Dynamics"
+   181→   181→                  sub={`THR ${ch.comp.threshold.toFixed(0)} · RATIO ${ch.comp.ratio.toFixed(1)}:1`}
+   182→   182→                  className="min-h-[150px]"
+   183→   183→                  onClick={() => setWorkspace("dynamics")}
+   184→   184→                  right={<Pill state={ch.compOn ? "active" : "bypassed"} label={ch.compOn ? "Active" : "Bypassed"} />}
+   185→   185→                >
+   186→   186→                  <CompThumb chId={ch.id} />
+   187→   187→                  <div className="mt-1.5 flex items-center justify-between">
+   188→   188→                    <span className="console-num text-[8px] text-[var(--console-text-faint)]">
+   189→   189→                      ATT {Math.round(ch.comp.attack * 1000)}ms · REL {Math.round(ch.comp.release * 1000)}ms
+   190→   190→                    </span>
+   191→   191→                    <GrMini chId={ch.id} />
+   192→   192→                  </div>
+   193→   193→                </RackModule>
+   194→   194→
+   195→   195→                {/* 3.5 — MIX SENDS */}
+   196→   196→                <RackModule
+   197→   197→                  title="Mix Sends"
+   198→   198→                  sub={`POST-FADER · PAN ${ch.pan === 0 ? "C" : ch.pan < 0 ? `L${Math.round(-ch.pan * 100)}` : `R${Math.round(ch.pan * 100)}`}`}
+   199→   199→                  className="min-h-[150px]"
+   200→   200→                  onClick={() => setWorkspace("routing")}
+   201→   201→                  right={<Pill state={ch.mute ? "warning" : "active"} label={ch.mute ? "Muted" : "Live"} />}
+   202→   202→                >
+   203→   203→                  <div className="flex items-end justify-center gap-2.5 h-full pt-1 flex-wrap">
+   204→   204→                    {buses.filter((b) => b.id !== "MAIN").map((b) => {
+   205→   205→                      const lvl = ch.sends[b.id] ?? -60;
+   206→   206→                      const on = lvl > -59.5;
+   207→   207→                      const frac = on ? Math.min(1, (lvl + 20) / 26) : 0;
+   208→   208→                      return (
+   209→   209→                        <div key={b.id} className="flex flex-col items-center gap-1" title={`${ch.name} → ${b.name}`}>
+   210→   210→                          <div className="flex flex-col-reverse gap-[2px]">
+   211→   211→                            {Array.from({ length: 10 }).map((_, i) => (
+   212→   212→                              <div
+   213→   213→                                key={i}
+   214→   214→                                className="w-3 rounded-[1px]"
+   215→   215→                                style={{
+   216→   216→                                  height: 5,
+   217→   217→                                  background:
+   218→   218→                                    i < Math.round(frac * 10)
+   219→   219→                                      ? i > 8
+   220→   220→                                        ? "var(--sig-warn)"
+   221→   221→                                        : "var(--sig-cyan)"
+   222→   222→                                      : "#1a212b",
+   223→   223→                                  boxShadow: i < Math.round(frac * 10) ? "0 0 4px var(--sig-cyan-glow)" : undefined,
+   224→   224→                                }}
+   225→   225→                              />
+   226→   226→                            ))}
+   227→   227→                          </div>
+   228→   228→                          <span className="console-num text-[7px]" style={{ color: on ? "var(--sig-cyan)" : "var(--console-text-faint)" }}>
+   229→   229→                            {b.id.replace(/^AUX/i, "")}
+   230→   230→                          </span>
+   231→   231→                        </div>
+   232→   232→                      );
+   233→   233→                    })}
+   234→   234→                  </div>
+   235→   235→                </RackModule>
+   236→   236→
+   237→   237→                {/* 4 — CROSSOVER */}
+   238→   238→                <RackModule
+   239→   239→                  title="Crossover"
+   240→   240→                  sub={
+   241→   241→                    useConsole.getState().crossover.enabled
+   242→   242→                      ? `${useConsole.getState().crossover.ways}-WAY · ${useConsole.getState().crossover.slope}dB/OCT`
+   243→   243→                      : "bypassed — full range"
+   244→   244→                  }
+   245→   245→                  className="min-h-[150px]"
+   246→   246→                  onClick={() => setWorkspace("crossover")}
+   247→   247→                  right={
+   248→   248→                    <Pill
+   249→   249→                      state={useConsole.getState().crossover.enabled ? "active" : "bypassed"}
+   250→   250→                      label={useConsole.getState().crossover.enabled ? `${useConsole.getState().crossover.ways}-WAY` : "Bypassed"}
+   251→   251→                    />
+   252→   252→                  }
+   253→   253→                >
+   254→   254→                  <XoverThumb />
+   255→   255→                </RackModule>
+   256→   256→
+   257→   257→                {/* 5 — OUTPUT / MONITOR */}
+   258→   258→                <RackModule
+   259→   259→                  title="Monitor Out"
+   260→   260→                  sub={`SOURCE · ${useConsole.getState().master.monitorSource}`}
+   261→   261→                  className="min-h-[150px]"
+   262→   262→                  onClick={() => setWorkspace("outputs")}
+   263→   263→                  right={<Pill state={engineStarted ? "active" : "off"} label={engineStarted ? "Live" : "Idle"} />}
+   264→   264→                >
+   265→   265→                  <div className="flex flex-col items-center gap-2">
+   266→   266→                    <LcdNumber
+   267→   267→                      value={engineStarted ? masterPeakDb() : "-inf"}
+   268→   268→                      unit="dB"
+   269→   269→                      label="MAIN OUTPUT"
+   270→   270→                      size="sm"
+   271→   271→                    />
+   272→   272→                    <Sparkline
+   273→   273→                      getValue={() => (engineStarted ? getLevelPeak("__master__") : 0)}
+   274→   274→                      height={30}
+   275→   275→                      min={0}
+   276→   276→                      max={1}
+   277→   277→                      label="OUT"
+   278→   278→                    />
+   279→   279→                    <span className="console-num text-[8px] text-[var(--console-text-faint)]">
+   280→   280→                      {useConsole.getState().master.limiterOn ? `LIMITER ${useConsole.getState().master.limiterCeiling}dB` : "LIMITER BYP"}
+   281→   281→                    </span>
+   282→   282→                  </div>
+   283→   283→                </RackModule>
+   284→   284→              </div>
+   285→   285→
+   286→   286→              {/* signal flow connector — diamonds under each module center */}
+   287→   287→              <div className="mt-1.5">
+   288→   288→                <SignalFlow
+   289→   289→                  nodes={6}
+   290→   290→                  height={30}
+   291→   291→                  active={engineStarted}
+   292→   292→                  labels={["IN", "EQ", "DYN", "MIX", "XOVER", "OUT"]}
+   293→   293→                />
+   294→   294→              </div>
+   295→   295→
+   296→   296→              {/* MAIN L/R output meters */}
+   297→   297→              <div className="mt-1 well p-2 space-y-1.5">
+   298→   298→                <div className="flex items-center gap-2 mb-1">
+   299→   299→                  <span className="console-label">Main Outputs</span>
+   300→   300→                  <div className="flex-1" />
+   301→   301→                  <span className="console-num text-[8px] text-[var(--console-text-faint)]">POST LIMITER · TRUE L/R</span>
+   302→   302→                </div>
+   303→   303→                <div className="flex items-center gap-2">
+   304→   304→                  <span className="console-num text-[9px] w-5 text-[var(--sig-green)]">L</span>
+   305→   305→                  <MeterBridge getLevel={() => getEngine().getMasterLevelL()} height={13} segments={28} showScale={false} />
+   306→   306→                </div>
+   307→   307→                <div className="flex items-center gap-2">
+   308→   308→                  <span className="console-num text-[9px] w-5 text-[var(--sig-green)]">R</span>
+   309→   309→                  <MeterBridge getLevel={() => getEngine().getMasterLevelR()} height={13} segments={28} showScale={false} />
+   310→   310→                </div>
+   311→   311→              </div>
+   312→   312→            </>
+   313→   313→          )}
+   314→   314→        </RackModule>
+   315→   315→
+   316→   316→        {/* ================= RIGHT — TELEMETRY RACK ================= */}
+   317→   317→        <div className="space-y-3">
+   318→   318→          <RackModule
+   319→   319→            title="Latency"
+   320→   320→            sub="ROUND TRIP / STATUS"
+   321→   321→            right={<Pill state={engineStarted ? "active" : "off"} label={engineStarted ? "Good" : "Off"} />}
+   322→   322→          >
+   323→   323→            <div className="flex items-end gap-2">
+   324→   324→              <LcdNumber
+   325→   325→                value={engineStarted && stats.outputLatencyMs != null ? stats.outputLatencyMs.toFixed(1) : "—"}
+   326→   326→                unit="ms"
+   327→   327→                size="lg"
+   328→   328→              />
+   329→   329→              <Sparkline
+   330→   330→                getValue={() => (stats.outputLatencyMs ?? 0)}
+   331→   331→                height={38}
+   332→   332→                min={0}
+   333→   333→                max={40}
+   334→   334→                className="flex-1"
+   335→   335→                label="ms"
+   336→   336→              />
+   337→   337→            </div>
+   338→   338→            <div className="mt-1.5 flex justify-between console-num text-[8px] text-[var(--console-text-faint)]">
+   339→   339→              <span>BASE {stats.baseLatencyMs != null ? `${stats.baseLatencyMs.toFixed(1)}ms` : "—"}</span>
+   340→   340→              <span>{engineStarted ? stats.state.toUpperCase() : "OFFLINE"}</span>
+   341→   341→            </div>
+   342→   342→          </RackModule>
+   343→   343→
+   344→   344→          <RackModule
+   345→   345→            title="Engine"
+   346→   346→            sub="CALLBACK STABILITY / LOAD"
+   347→   347→            right={<Pill state={stats.xruns > 0 ? "warning" : engineStarted ? "active" : "off"} label={stats.xruns > 0 ? `${stats.xruns} XRUN` : engineStarted ? "Good" : "Off"} />}
+   348→   348→          >
+   349→   349→            <div className="flex items-center justify-between gap-2">
+   350→   350→              <ArcGauge
+   351→   351→                value={stats.stabilityPct ?? 0}
+   352→   352→                min={0}
+   353→   353→                max={100}
+   354→   354→                unit="%"
+   355→   355→                label="STABILITY"
+   356→   356→                size={84}
+   357→   357→                fmt={(v) => v.toFixed(1)}
+   358→   358→              />
+   359→   359→              <div className="flex-1 flex flex-col gap-1.5">
+   360→   360→                <span className="console-label" style={{ fontSize: 7 }}>DSP NODES</span>
+   361→   361→                <SegBar frac={Math.min(1, stats.nodeCount / 800)} segments={14} tone="cyan" />
+   362→   362→                <span className="console-num text-[9px] text-[var(--sig-cyan)]">{stats.nodeCount} / 800</span>
+   363→   363→                <span className="console-label mt-0.5" style={{ fontSize: 7 }}>CHANNELS</span>
+   364→   364→                <SegBar frac={channels.length / 32} segments={14} />
+   365→   365→                <span className="console-num text-[9px] text-[var(--sig-green)]">{channels.length} / 32</span>
+   366→   366→              </div>
+   367→   367→            </div>
+   368→   368→          </RackModule>
+   369→   369→
+   370→   370→          <RackModule
+   371→   371→            title="Clock"
+   372→   372→            sub="SAMPLE RATE / SYNC"
+   373→   373→            right={<Pill state={engineStarted ? "active" : "off"} label={engineStarted ? "Locked" : "Off"} />}
+   374→   374→          >
+   375→   375→            <div className="flex items-end justify-between">
+   376→   376→              <LcdNumber
+   377→   377→                value={engineStarted ? (stats.sampleRate / 1000).toFixed(1) : "—"}
+   378→   378→                unit="kHz"
+   379→   379→                size="md"
+   380→   380→              />
+   381→   381→              <div className="text-right space-y-0.5">
+   382→   382→                <div className="console-num text-[8px] text-[var(--console-text-faint)]">SCENE · {activeScene.toUpperCase()}</div>
+   383→   383→                <div className="console-num text-[8px] text-[var(--console-text-faint)]">REV r{useConsole.getState().syncRevision}</div>
+   384→   384→              </div>
+   385→   385→            </div>
+   386→   386→          </RackModule>
+   387→   387→
+   388→   388→          <RackModule title="Preset Recall" sub="SCENE LIBRARY">
+   389→   389→            <div className="space-y-1">
+   390→   390→              {scenes?.map((s) => (
+   391→   391→                <button
+   392→   392→                  key={s.id}
+   393→   393→                  onClick={() => {
+   394→   394→                    if (s.dataParsed) useConsole.getState().recallConfig(s.dataParsed, s.name, "overview");
+   395→   395→                  }}
+   396→   396→                  className={`w-full flex items-center gap-2 px-2 h-8 rounded-sm border text-[10px] console-num ${
+   397→   397→                    s.name === activeScene
+   398→   398→                      ? "border-[var(--sig-cyan-dim)] text-[var(--sig-cyan)] bg-[var(--sig-cyan)]/8 shadow-[0_0_8px_var(--sig-cyan-glow)]"
+   399→   399→                      : "border-[var(--console-border)] text-[var(--console-text-dim)] hover:text-[var(--console-text)] hover:border-[var(--console-border-hi)]"
+   400→   400→                  }`}
+   401→   401→                >
+   402→   402→                  <ChevronRight size={11} className="shrink-0 opacity-60" />
+   403→   403→                  <span className="truncate">{s.name}</span>
+   404→   404→                  {s.category === "factory" && (
+   405→   405→                    <span className="ml-auto text-[7px] px-1 py-0.5 rounded-sm border border-[var(--console-border)] text-[var(--console-text-faint)]">
+   406→   406→                      FCT
+   407→   407→                    </span>
+   408→   408→                  )}
+   409→   409→                </button>
+   410→   410→              ))}
+   411→   411→              {scenes?.length === 0 && (
+   412→   412→                <span className="text-[9px] text-[var(--console-text-faint)]">No scenes saved yet — create one in Scene Manager</span>
+   413→   413→              )}
+   414→   414→              {scenes === null && (
+   415→   415→                <span className="text-[9px] text-[var(--console-text-faint)]">Loading scene library…</span>
+   416→   416→              )}
+   417→   417→              <button
+   418→   418→                onClick={() => setWorkspace("scenes")}
+   419→   419→                className="w-full mt-1 bezel-btn justify-center"
+   420→   420→              >
+   421→   421→                SCENE MANAGER
+   422→   422→              </button>
+   423→   423→            </div>
+   424→   424→          </RackModule>
+   425→   425→        </div>
+   426→   426→      </div>
+   427→   427→    </div>
+   428→   428→  );
+   429→   429→}
+   430→   430→
+   431→   431→// ---------------------------------------------------------------------------
+   432→   432→// helpers & thumbnails
+   433→   433→// ---------------------------------------------------------------------------
+   434→   434→
+   435→   435→function getLevelPeak(chId: string): number {
+   436→   436→  return getEngine().getChannelLevel(chId).peak;
+   437→   437→}
+   438→   438→function masterPeakDb(): string {
+   439→   439→  const p = getEngine().getMasterLevel().peak;
+   440→   440→  return p <= 0.0001 ? "-inf" : (20 * Math.log10(p)).toFixed(1);
+   441→   441→}
+   442→   442→
+   443→   443→/** input channel rack card with real LED meter + clip LIMIT tag */
+   444→   444→function ChannelCard({
+   445→   445→  index,
+   446→   446→  chId,
+   447→   447→  name,
+   448→   448→  color,
+   449→   449→  selected,
+   450→   450→  muted,
+   451→   451→  onSelect,
+   452→   452→}: {
+   453→   453→  index: number;
+   454→   454→  chId: string;
+   455→   455→  name: string;
+   456→   456→  color: string;
+   457→   457→  selected: boolean;
+   458→   458→  muted: boolean;
+   459→   459→  onSelect: () => void;
+   460→   460→}) {
+   461→   461→  const trimVal = useConsole((s) => s.channels.find((c) => c.id === chId)?.trim ?? 0);
+   462→   462→  const [clip, setClip] = useState(false);
+   463→   463→  const clipRef = useRef({ until: 0, on: false });
+   464→   464→  useEffect(() => {
+   465→   465→    let raf = 0;
+   466→   466→    let alive = true;
+   467→   467→    const loop = () => {
+   468→   468→      if (!alive) return;
+   469→   469→      const p = getEngine().getChannelLevel(chId).peak;
+   470→   470→      const st = clipRef.current;
+   471→   471→      if (p >= 0.985) st.until = performance.now() + 1500;
+   472→   472→      const on = performance.now() < st.until;
+   473→   473→      if (on !== st.on) {
+   474→   474→        st.on = on;
+   475→   475→        setClip(on);
+   476→   476→      }
+   477→   477→      raf = requestAnimationFrame(loop);
+   478→   478→    };
+   479→   479→    raf = requestAnimationFrame(loop);
+   480→   480→    return () => {
+   481→   481→      alive = false;
+   482→   482→      cancelAnimationFrame(raf);
+   483→   483→    };
+   484→   484→  }, [chId]);
+   485→   485→
+   486→   486→  return (
+   487→   487→    <button
+   488→   488→      onClick={onSelect}
+   489→   489→      className={`w-full flex items-center gap-2 px-1.5 py-1.5 rounded-md border text-left transition-shadow ${
+   490→   490→        clip
+   491→   491→          ? "strip-warn border-[var(--sig-warn)]"
+   492→   492→          : selected
+   493→   493→            ? "console-selected border-[var(--sig-cyan)]"
+   494→   494→            : "border-[var(--console-border)] hover:border-[var(--console-border-hi)]"
+   495→   495→      }`}
+   496→   496→      style={{ background: "var(--console-panel)" }}
+   497→   497→      aria-pressed={selected}
+   498→   498→    >
+   499→   499→      <span
+   500→   500→        className="w-5 h-6 rounded-sm console-num text-[10px] flex items-center justify-center shrink-0"
+   501→   501→        style={{ background: `${color}22`, color, border: `1px solid ${color}55` }}
+   502→   502→      >
+   503→   503→        {index}
+   504→   504→      </span>
+   505→   505→      <LevelMeter getLevel={() => getEngine().getChannelLevel(chId)} width={7} height={40} segments={12} showHold={false} />
+   506→   506→      <div className="flex-1 min-w-0">
+   507→   507→        <div className="text-[10px] font-semibold text-[var(--console-text)] truncate">{name}</div>
+   508→   508→        <div className="flex items-center gap-1 mt-0.5">
+   509→   509→          {muted ? (
+   510→   510→            <span className="text-[7px] font-bold tracking-widest text-[var(--console-red)]">MUTED</span>
+   511→   511→          ) : clip ? (
+   512→   512→            <span className="text-[7px] font-bold tracking-widest text-[var(--sig-warn)] flex items-center gap-0.5">
+   513→   513→              <AlertTriangle size={7} /> LIMIT
+   514→   514→            </span>
+   515→   515→          ) : (
+   516→   516→            <span className="text-[7px] tracking-widest text-[var(--console-text-faint)]">OK</span>
+   517→   517→          )}
+   518→   518→        </div>
+   519→   519→      </div>
+   520→   520→      <Knob
+   521→   521→        size="sm"
+   522→   522→        value={trimVal}
+   523→   523→        min={-24}
+   524→   524→        max={24}
+   525→   525→        defaultValue={0}
+   526→   526→        bipolar
+   527→   527→        onChange={(v) => useConsole.getState().updateChannel(chId, { trim: v })}
+   528→   528→        fmt={(v) => `${v > 0 ? "+" : ""}${v.toFixed(0)}`}
+   529→   529→      />
+   530→   530→      <span className="w-1.5 h-8 rounded-[1px] shrink-0" style={{ background: color, opacity: muted ? 0.3 : 1 }} />
+   531→   531→    </button>
+   532→   532→  );
+   533→   533→}
+   534→   534→
+   535→   535→/** EQ response thumbnail (cyan curve in an LCD well) for the selected channel */
+   536→   536→function EqThumb({ chId }: { chId: string }) {
+   537→   537→  const ch = useConsole((s) => s.channels.find((c) => c.id === chId));
+   538→   538→  const geqInstances = useConsole((s) => s.geqInstances);
+   539→   539→  const canvasRef = useRef<HTMLCanvasElement>(null);
+   540→   540→  const refs = useRef({ ch, geqInstances });
+   541→   541→  useEffect(() => {
+   542→   542→    refs.current = { ch, geqInstances };
+   543→   543→  });
+   544→   544→  useEffect(() => {
+   545→   545→    let raf = 0;
+   546→   546→    let alive = true;
+   547→   547→    const FREQS = Array.from({ length: 60 }, (_, i) => 20 * Math.pow(1000, i / 59));
+   548→   548→    const draw = () => {
+   549→   549→      if (!alive) return;
+   550→   550→      const canvas = canvasRef.current;
+   551→   551→      const { ch: c, geqInstances: insts } = refs.current;
+   552→   552→      if (canvas && c) {
+   553→   553→        const ctx = canvas.getContext("2d");
+   554→   554→        if (ctx) {
+   555→   555→          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+   556→   556→          const w = canvas.clientWidth;
+   557→   557→          const h = canvas.clientHeight;
+   558→   558→          if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+   559→   559→            canvas.width = w * dpr;
+   560→   560→            canvas.height = h * dpr;
+   561→   561→          }
+   562→   562→          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+   563→   563→          ctx.clearRect(0, 0, w, h);
+   564→   564→          // faint grid
+   565→   565→          ctx.strokeStyle = "rgba(140,150,170,0.08)";
+   566→   566→          for (let i = 1; i < 4; i++) {
+   567→   567→            ctx.beginPath();
+   568→   568→            ctx.moveTo((w * i) / 4, 0);
+   569→   569→            ctx.lineTo((w * i) / 4, h);
+   570→   570→            ctx.stroke();
+   571→   571→          }
+   572→   572→          ctx.beginPath();
+   573→   573→          ctx.moveTo(0, h / 2);
+   574→   574→          ctx.lineTo(w, h / 2);
+   575→   575→          ctx.stroke();
+   576→   576→          // curve: assigned 31-band instance, else the channel's live PEQ
+   577→   577→          let resp: number[];
+   578→   578→          const inst = insts.find((g) => g.id === c.geqInstanceId);
+   579→   579→          if (inst) {
+   580→   580→            resp = geqResponseDb(inst.bands, inst.bypass, FREQS, 48000);
+   581→   581→          } else if (c.peqOn) {
+   582→   582→            resp = FREQS.map(
+   583→   583→              (f) =>
+   584→   584→                cascadeMagnitudeDb(
+   585→   585→                  c.peqBands.map((b) => ({
+   586→   586→                    kind: b.type === "notch" ? ("notch" as const) : b.type === "lowpass" ? ("lowpass" as const) : b.type === "highpass" ? ("highpass" as const) : b.type === "lowshelf" ? ("lowshelf" as const) : b.type === "highshelf" ? ("highshelf" as const) : ("peaking" as const),
+   587→   587→                    freq: b.freq,
+   588→   588→                    q: b.q,
+   589→   589→                    gainDb: b.gain,
+   590→   590→                    sampleRate: 48000,
+   591→   591→                    enabled: b.on,
+   592→   592→                  })),
+   593→   593→                  f,
+   594→   594→                  48000
+   595→   595→                )
+   596→   596→            );
+   597→   597→          } else {
+   598→   598→            resp = FREQS.map(() => 0);
+   599→   599→          }
+   600→   600→          ctx.beginPath();
+   601→   601→          resp.forEach((db, i) => {
+   602→   602→            const x = (i / (resp.length - 1)) * w;
+   603→   603→            const y = h / 2 - (db / 18) * (h / 2 - 2);
+   604→   604→            if (i === 0) ctx.moveTo(x, y);
+   605→   605→            else ctx.lineTo(x, y);
+   606→   606→          });
+   607→   607→          ctx.strokeStyle = "var(--sig-cyan)";
+   608→   608→          ctx.strokeStyle = "#35d6e0";
+   609→   609→          ctx.lineWidth = 1.6;
+   610→   610→          ctx.shadowColor = "#35d6e0";
+   611→   611→          ctx.shadowBlur = 5;
+   612→   612→          ctx.stroke();
+   613→   613→          ctx.shadowBlur = 0;
+   614→   614→          if (!inst) {
+   615→   615→            ctx.fillStyle = "rgba(139,152,165,0.55)";
+   616→   616→            ctx.font = "7px ui-monospace, monospace";
+   617→   617→            ctx.fillText(c.peqOn && c.peqBands.some((b) => b.on) ? "CHANNEL PEQ (NO 31-BAND ASSIGNED)" : "FLAT — ASSIGN 31-BAND →", 4, h / 2 - 4);
+   618→   618→          }
+   619→   619→        }
+   620→   620→      }
+   621→   621→      raf = requestAnimationFrame(draw);
+   622→   622→    };
+   623→   623→    raf = requestAnimationFrame(draw);
+   624→   624→    return () => {
+   625→   625→      alive = false;
+   626→   626→      cancelAnimationFrame(raf);
+   627→   627→    };
+   628→   628→  }, []);
+   629→   629→  return <canvas ref={canvasRef} className="w-full block" style={{ height: 64 }} aria-label="EQ response" />;
+   630→   630→}
+   631→   631→
+   632→   632→/** Compressor transfer-curve thumbnail with orange threshold line */
+   633→   633→function CompThumb({ chId }: { chId: string }) {
+   634→   634→  const ch = useConsole((s) => s.channels.find((c) => c.id === chId));
+   635→   635→  const canvasRef = useRef<HTMLCanvasElement>(null);
+   636→   636→  const refs = useRef(ch);
+   637→   637→  useEffect(() => {
+   638→   638→    refs.current = ch;
+   639→   639→  });
+   640→   640→  useEffect(() => {
+   641→   641→    let raf = 0;
+   642→   642→    let alive = true;
+   643→   643→    const draw = () => {
+   644→   644→      if (!alive) return;
+   645→   645→      const canvas = canvasRef.current;
+   646→   646→      const c = refs.current;
+   647→   647→      if (canvas && c) {
+   648→   648→        const ctx = canvas.getContext("2d");
+   649→   649→        if (ctx) {
+   650→   650→          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+   651→   651→          const w = canvas.clientWidth;
+   652→   652→          const h = canvas.clientHeight;
+   653→   653→          if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+   654→   654→            canvas.width = w * dpr;
+   655→   655→            canvas.height = h * dpr;
+   656→   656→          }
+   657→   657→          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+   658→   658→          ctx.clearRect(0, 0, w, h);
+   659→   659→          const xFor = (db: number) => ((db + 60) / 60) * w;
+   660→   660→          const yFor = (db: number) => h - ((db + 60) / 60) * h;
+   661→   661→          // grid
+   662→   662→          ctx.strokeStyle = "rgba(140,150,170,0.08)";
+   663→   663→          for (const db of [-40, -20, 0]) {
+   664→   664→            ctx.beginPath();
+   665→   665→            ctx.moveTo(xFor(db), 0);
+   666→   666→            ctx.lineTo(xFor(db), h);
+   667→   667→            ctx.moveTo(0, yFor(db));
+   668→   668→            ctx.lineTo(w, yFor(db));
+   669→   669→            ctx.stroke();
+   670→   670→          }
+   671→   671→          // threshold line
+   672→   672→          const tx = xFor(c.comp.threshold);
+   673→   673→          ctx.strokeStyle = "rgba(240,145,45,0.7)";
+   674→   674→          ctx.setLineDash([3, 3]);
+   675→   675→          ctx.beginPath();
+   676→   676→          ctx.moveTo(tx, 0);
+   677→   677→          ctx.lineTo(tx, h);
+   678→   678→          ctx.stroke();
+   679→   679→          ctx.setLineDash([]);
+   680→   680→          // transfer curve
+   681→   681→          ctx.beginPath();
+   682→   682→          for (let i = 0; i <= 100; i++) {
+   683→   683→            const inDb = -60 + (60 * i) / 100;
+   684→   684→            const over = inDb - c.comp.threshold;
+   685→   685→            let outDb = inDb;
+   686→   686→            if (over > 0) outDb = c.comp.threshold + over / c.comp.ratio + (c.compOn ? c.comp.makeup : 0);
+   687→   687→            const x = xFor(inDb);
+   688→   688→            const y = yFor(Math.max(-60, outDb));
+   689→   689→            if (i === 0) ctx.moveTo(x, y);
+   690→   690→            else ctx.lineTo(x, y);
+   691→   691→          }
+   692→   692→          ctx.strokeStyle = c.compOn ? "#52d935" : "rgba(139,152,165,0.5)";
+   693→   693→          ctx.lineWidth = 1.6;
+   694→   694→          if (c.compOn) {
+   695→   695→            ctx.shadowColor = "#52d935";
+   696→   696→            ctx.shadowBlur = 4;
+   697→   697→          }
+   698→   698→          ctx.stroke();
+   699→   699→          ctx.shadowBlur = 0;
+   700→   700→        }
+   701→   701→      }
+   702→   702→      raf = requestAnimationFrame(draw);
+   703→   703→    };
+   704→   704→    raf = requestAnimationFrame(draw);
+   705→   705→    return () => {
+   706→   706→      alive = false;
+   707→   707→      cancelAnimationFrame(raf);
+   708→   708→    };
+   709→   709→  }, []);
+   710→   710→  return <canvas ref={canvasRef} className="w-full block" style={{ height: 64 }} aria-label="Compressor transfer curve" />;
+   711→   711→}
+   712→   712→
+   713→   713→/** Crossover band split thumbnail */
+   714→   714→function XoverThumb() {
+   715→   715→  const xover = useConsole((s) => s.crossover);
+   716→   716→  const canvasRef = useRef<HTMLCanvasElement>(null);
+   717→   717→  const refs = useRef(xover);
+   718→   718→  useEffect(() => {
+   719→   719→    refs.current = xover;
+   720→   720→  });
+   721→   721→  useEffect(() => {
+   722→   722→    let raf = 0;
+   723→   723→    let alive = true;
+   724→   724→    const draw = () => {
+   725→   725→      if (!alive) return;
+   726→   726→      const canvas = canvasRef.current;
+   727→   727→      const x = refs.current;
+   728→   728→      if (canvas && x.enabled) {
+   729→   729→        const ctx = canvas.getContext("2d");
+   730→   730→        if (ctx) {
+   731→   731→          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+   732→   732→          const w = canvas.clientWidth;
+   733→   733→          const h = canvas.clientHeight;
+   734→   734→          if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+   735→   735→            canvas.width = w * dpr;
+   736→   736→            canvas.height = h * dpr;
+   737→   737→          }
+   738→   738→          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+   739→   739→          ctx.clearRect(0, 0, w, h);
+   740→   740→          const colors = ["#f0912d", "#35d6e0", "#52d935", "#e879a9"];
+   741→   741→          const yFor = (db: number) => ((-db + 42) / 54) * h;
+   742→   742→          for (let b = 0; b < x.ways; b++) {
+   743→   743→            const lo = b > 0 ? x.points[b - 1] : null;
+   744→   744→            const hi = b < x.ways - 1 ? x.points[b] : null;
+   745→   745→            ctx.beginPath();
+   746→   746→            for (let k = 0; k <= 80; k++) {
+   747→   747→              const f = 20 * Math.pow(1000, k / 79);
+   748→   748→              let db = 0;
+   749→   749→              if (lo != null) {
+   750→   750→                const sec = Math.ceil(x.slope / 12);
+   751→   751→                for (let s = 0; s < sec; s++) db -= 12 * Math.log2(f / lo) * 0.5;
+   752→   752→              }
+   753→   753→              if (hi != null) {
+   754→   754→                const sec = Math.ceil(x.slope / 12);
+   755→   755→                for (let s = 0; s < sec; s++) db -= 12 * Math.log2(hi / f) * 0.5;
+   756→   756→              }
+   757→   757→              db = Math.max(-48, db) + (x.bandGains[b] ?? 0);
+   758→   758→              const px = (k / 79) * w;
+   759→   759→              const py = yFor(db);
+   760→   760→              if (k === 0) ctx.moveTo(px, py);
+   761→   761→              else ctx.lineTo(px, py);
+   762→   762→            }
+   763→   763→            ctx.strokeStyle = colors[b % colors.length];
+   764→   764→            ctx.lineWidth = 1.5;
+   765→   765→            ctx.stroke();
+   766→   766→          }
+   767→   767→          // freq labels
+   768→   768→          ctx.fillStyle = "rgba(139,152,165,0.55)";
+   769→   769→          ctx.font = "7px ui-monospace, monospace";
+   770→   770→          ctx.fillText("20", 2, h - 2);
+   771→   771→          ctx.fillText("1k", w / 2 - 4, h - 2);
+   772→   772→          ctx.fillText("20k", w - 16, h - 2);
+   773→   773→        }
+   774→   774→      } else if (canvas) {
+   775→   775→        const ctx = canvas.getContext("2d");
+   776→   776→        if (ctx) {
+   777→   777→          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+   778→   778→          const w = canvas.clientWidth;
+   779→   779→          const h = canvas.clientHeight;
+   780→   780→          if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+   781→   781→            canvas.width = w * dpr;
+   782→   782→            canvas.height = h * dpr;
+   783→   783→          }
+   784→   784→          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+   785→   785→          ctx.clearRect(0, 0, w, h);
+   786→   786→          ctx.fillStyle = "rgba(139,152,165,0.45)";
+   787→   787→          ctx.font = "7px ui-monospace, monospace";
+   788→   788→          ctx.fillText("BYPASSED — FULL RANGE", 8, h / 2);
+   789→   789→        }
+   790→   790→      }
+   791→   791→      raf = requestAnimationFrame(draw);
+   792→   792→    };
+   793→   793→    raf = requestAnimationFrame(draw);
+   794→   794→    return () => {
+   795→   795→      alive = false;
+   796→   796→      cancelAnimationFrame(raf);
+   797→   797→    };
+   798→   798→  }, []);
+   799→   799→  return <canvas ref={canvasRef} className="w-full block" style={{ height: 64 }} aria-label="Crossover bands" />;
+   800→   800→}
+   801→   801→
+   802→   802→/** mini gain-reduction readout for the dynamics thumb */
+   803→   803→function GrMini({ chId }: { chId: string }) {
+   804→   804→  const ref = useRef<HTMLSpanElement>(null);
+   805→   805→  useEffect(() => {
+   806→   806→    let raf = 0;
+   807→   807→    let alive = true;
+   808→   808→    const loop = () => {
+   809→   809→      if (!alive) return;
+   810→   810→      const gr = Math.abs(getEngine().getChannelGr(chId));
+   811→   811→      if (ref.current) {
+   812→   812→        ref.current.textContent = gr > 0.05 ? `GR −${gr.toFixed(1)}dB` : "GR 0.0";
+   813→   813→        ref.current.style.color = gr > 6 ? "var(--sig-warn)" : "var(--sig-green)";
+   814→   814→      }
+   815→   815→      raf = requestAnimationFrame(loop);
+   816→   816→    };
+   817→   817→    raf = requestAnimationFrame(loop);
+   818→   818→    return () => {
+   819→   819→      alive = false;
+   820→   820→      cancelAnimationFrame(raf);
+   821→   821→    };
+   822→   822→  }, [chId]);
+   823→   823→  return <span ref={ref} className="console-num text-[8px]" />;
+   824→   824→}
+   825→   825→

@@ -1,0 +1,679 @@
+     1→"use client";
+     2→/**
+     3→ * SIGNAL INTELLIGENCE — the digital answer to professional clip protection.
+     4→ *
+     5→ * Real pro systems shut down on clipping. This console is digital, so it acts
+     6→ * smart instead: it detects clipping, attributes the energy to ISO 1/3-octave
+     7→ * bands, surgically cuts exactly those frequencies (recovering them once the
+     8→ * signal is clean) and rides a harmonic soft ceiling that mathematically
+     9→ * cannot hard-clip. Weak sources are lifted to the professional −18 dBFS
+    10→ * threshold (gated, slew-limited, ceiling-aware) so the output is ever
+    11→ * harmonized — never too hot, never too quiet.
+    12→ *
+    13→ * AUTO — the engine acts on its own. MANUAL — detection runs, the operator
+    14→ * applies suggested strikes/trims.
+    15→ */
+    16→import { useEffect, useRef, useState } from "react";
+    17→import { BrainCircuit, ShieldAlert, Waves, RotateCcw, Zap } from "lucide-react";
+    18→import { getEngine } from "@/lib/audio/engine";
+    19→import type { IntelStatus, IntelSuggestion } from "@/lib/audio/engine";
+    20→import { GEQ_BAND_FREQS, freqLabel } from "@/lib/audio/dsp";
+    21→import { useConsole } from "@/store/consoleStore";
+    22→import { Knob, LevelMeter, LED } from "@/components/console/controls";
+    23→import { Pill } from "@/components/console/rack";
+    24→
+    25→const fmtDb = (v: number) => (v <= -119.5 ? "-inf" : `${v > 0 ? "+" : ""}${v.toFixed(1)}`);
+    26→
+    27→export default function IntelligenceWorkspace() {
+    28→  const intelligence = useConsole((s) => s.intelligence);
+    29→  const engineStarted = useConsole((s) => s.engineStarted);
+    30→  const updateIntelligence = useConsole((s) => s.updateIntelligence);
+    31→  const setChannelAgcEngaged = useConsole((s) => s.setChannelAgcEngaged);
+    32→  const setChannelManualGain = useConsole((s) => s.setChannelManualGain);
+    33→  const applyGuardSuggestion = useConsole((s) => s.applyGuardSuggestion);
+    34→  const dismissGuardSuggestion = useConsole((s) => s.dismissGuardSuggestion);
+    35→  const resetGuardCuts = useConsole((s) => s.resetGuardCuts);
+    36→
+    37→  // low-frequency status poll — numeric readouts and suggestion queue
+    38→  const [status, setStatus] = useState<IntelStatus | null>(null);
+    39→  useEffect(() => {
+    40→    const t = setInterval(() => setStatus(getEngine().getIntelligenceStatus()), 300);
+    41→    return () => clearInterval(t);
+    42→  }, []);
+    43→
+    44→  const cfg = intelligence;
+    45→  const armed = cfg.enabled;
+    46→  const auto = cfg.mode === "auto";
+    47→  const cutBands = status ? status.master.guardCuts.reduce((a, c) => a + (c < -0.01 ? 1 : 0), 0) : 0;
+    48→
+    49→  const summary = !engineStarted
+    50→    ? "STAGE THE ENGINE — INTELLIGENCE ARMS ITSELF WITH THE AUDIO ENGINE"
+    51→    : !armed
+    52→      ? "INTELLIGENCE DISARMED — RAW CHAIN, NO AUTOMATIC CORRECTION"
+    53→      : auto
+    54→        ? cutBands > 0 || (status?.master.guardTrimDb ?? 0) < -0.01
+    55→          ? `GUARD ACTIVE — ${cutBands} BAND${cutBands === 1 ? "" : "S"} CUT${(status?.master.guardTrimDb ?? 0) < -0.01 ? " + MASTER TRIM" : ""} — RECOVERING`
+    56→          : `HARMONIZED OUTPUT — TARGET ${cfg.agcTargetDb} dBFS · CEILING ${cfg.agcCeilingDb} dBFS · GUARD STANDING BY`
+    57→        : cutBands > 0
+    58→          ? `MANUAL MODE — DETECTION LIVE · ${cutBands} OPERATOR CUT(S) APPLIED`
+    59→          : "MANUAL MODE — DETECTION LIVE · SUGGESTIONS WAIT FOR THE OPERATOR";
+    60→
+    61→  return (
+    62→    <div className="p-3 space-y-3">
+    63→      {/* header */}
+    64→      <div className="console-panel min-h-11 px-3 py-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+    65→        <BrainCircuit size={13} className="text-[var(--console-amber)]" />
+    66→        <span className="text-[11px] font-bold tracking-[0.16em] text-[var(--console-amber)]">
+    67→          SIGNAL INTELLIGENCE
+    68→        </span>
+    69→        <span className="console-label hidden lg:inline">{summary}</span>
+    70→        <div className="flex-1" />
+    71→        <div className="flex items-center flex-wrap gap-1.5">
+    72→          <button
+    73→            onClick={() => updateIntelligence({ mode: "auto" })}
+    74→            className={`h-7 px-3 rounded-sm border text-[9px] font-bold tracking-widest ${
+    75→              auto
+    76→                ? "border-[var(--console-amber-dim)] text-[var(--console-amber)] bg-[var(--console-amber)]/12"
+    77→                : "border-[var(--console-border)] text-[var(--console-text-dim)] hover:text-[var(--console-text)]"
+    78→            }`}
+    79→            aria-pressed={auto}
+    80→            title="AUTO — the engine acts on its own"
+    81→          >
+    82→            <Zap size={9} className="inline mr-1 -mt-0.5" />
+    83→            AUTO
+    84→          </button>
+    85→          <button
+    86→            onClick={() => updateIntelligence({ mode: "manual" })}
+    87→            className={`h-7 px-3 rounded-sm border text-[9px] font-bold tracking-widest ${
+    88→              !auto
+    89→                ? "border-[var(--console-amber-dim)] text-[var(--console-amber)] bg-[var(--console-amber)]/12"
+    90→                : "border-[var(--console-border)] text-[var(--console-text-dim)] hover:text-[var(--console-text)]"
+    91→            }`}
+    92→            aria-pressed={!auto}
+    93→            title="MANUAL — detect and suggest; the operator applies"
+    94→          >
+    95→            MANUAL
+    96→          </button>
+    97→          <Pill
+    98→            state={armed ? "active" : "bypassed"}
+    99→            label={armed ? "ARMED" : "DISARMED"}
+   100→            onClick={() => updateIntelligence({ enabled: !armed })}
+   101→            title="Master arm for the intelligence engine"
+   102→          />
+   103→          <button
+   104→            onClick={resetGuardCuts}
+   105→            className="h-7 px-2 rounded-sm border border-[var(--console-border)] text-[var(--console-text-dim)] hover:text-[var(--console-amber)] flex items-center gap-1"
+   106→            title="Clear all guard cuts — restore the programmed EQ curve"
+   107→          >
+   108→            <RotateCcw size={10} />
+   109→            <span className="text-[8.5px] font-bold tracking-widest">RESET</span>
+   110→          </button>
+   111→        </div>
+   112→      </div>
+   113→
+   114→      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+   115→        {/* LEVEL HARMONIZER */}
+   116→        <div className="console-panel p-3 xl:col-span-2 space-y-3">
+   117→          <div className="flex items-center justify-between flex-wrap gap-2">
+   118→            <span className="console-label flex items-center gap-1.5">
+   119→              <Waves size={11} className="text-[var(--console-amber)]" />
+   120→              LEVEL HARMONIZER — WEAK-SIGNAL COMPENSATION
+   121→            </span>
+   122→            <div className="flex items-center flex-wrap gap-1.5">
+   123→              <Pill
+   124→                state={cfg.agcOn ? "active" : "bypassed"}
+   125→                label="CHANNEL AGC"
+   126→                onClick={() => updateIntelligence({ agcOn: !cfg.agcOn })}
+   127→                title="Per-channel level harmonizer master switch"
+   128→              />
+   129→              <Pill
+   130→                state={cfg.masterAgcOn ? "active" : "bypassed"}
+   131→                label="MASTER AGC"
+   132→                onClick={() => updateIntelligence({ masterAgcOn: !cfg.masterAgcOn })}
+   133→                title="Master-bus level harmonizer (rides the pre-limiter trim)"
+   134→              />
+   135→            </div>
+   136→          </div>
+   137→
+   138→          <div className="grid grid-cols-4 gap-3 max-w-md">
+   139→            <Knob
+   140→              label="TARGET"
+   141→              unit="dB"
+   142→              value={cfg.agcTargetDb}
+   143→              min={-40}
+   144→              max={-3}
+   145→              step={0.5}
+   146→              defaultValue={-18}
+   147→              bypassed={!cfg.agcOn}
+   148→              onChange={(v) => updateIntelligence({ agcTargetDb: v })}
+   149→              fmt={(v) => v.toFixed(1)}
+   150→            />
+   151→            <Knob
+   152→              label="CEILING"
+   153→              unit="dB"
+   154→              value={cfg.agcCeilingDb}
+   155→              min={-18}
+   156→              max={-0.5}
+   157→              step={0.5}
+   158→              defaultValue={-6}
+   159→              bypassed={!cfg.agcOn}
+   160→              onChange={(v) => updateIntelligence({ agcCeilingDb: v })}
+   161→              fmt={(v) => v.toFixed(1)}
+   162→            />
+   163→            <Knob
+   164→              label="MAX BOOST"
+   165→              unit="dB"
+   166→              value={cfg.agcMaxBoostDb}
+   167→              min={0}
+   168→              max={36}
+   169→              step={1}
+   170→              defaultValue={24}
+   171→              bypassed={!cfg.agcOn}
+   172→              onChange={(v) => updateIntelligence({ agcMaxBoostDb: Math.round(v) })}
+   173→              fmt={(v) => `+${v.toFixed(0)}`}
+   174→            />
+   175→            <Knob
+   176→              label="MAX CUT"
+   177→              unit="dB"
+   178→              value={cfg.agcMaxCutDb}
+   179→              min={0}
+   180→              max={24}
+   181→              step={1}
+   182→              defaultValue={12}
+   183→              bypassed={!cfg.agcOn}
+   184→              onChange={(v) => updateIntelligence({ agcMaxCutDb: Math.round(v) })}
+   185→              fmt={(v) => `-${v.toFixed(0)}`}
+   186→            />
+   187→          </div>
+   188→
+   189→          {/* master bus row */}
+   190→          <div className="console-panel-inset p-2.5 flex flex-wrap items-center gap-3">
+   191→            <div className="min-w-[180px] flex-1" style={{ minWidth: 220 }}>
+   192→              <div className="flex items-center justify-between mb-1">
+   193→                <span className="console-label" style={{ fontSize: 7 }}>
+   194→                  MASTER OUTPUT · POST EVERYTHING
+   195→                </span>
+   196→                <MasterClipLed />
+   197→              </div>
+   198→              <LevelMeter
+   199→                getLevel={() => getEngine().getMasterLevel()}
+   200→                orientation="horizontal"
+   201→                width={220}
+   202→                height={14}
+   203→                showHold
+   204→              />
+   205→            </div>
+   206→            <Readout label="MASTER AGC" value={status?.master.agcDb ?? 0} fmt={fmtDb} />
+   207→            <Readout label="GUARD TRIM" value={status?.master.guardTrimDb ?? 0} fmt={fmtDb} red />
+   208→            <Readout label="RMS" value={status?.master.rmsDb ?? -120} fmt={fmtDb} />
+   209→            <Readout label="PEAK" value={status?.master.peakDb ?? -120} fmt={fmtDb} red />
+   210→            <div className="text-right">
+   211→              <div className="console-num text-[13px] text-[var(--console-amber)] leading-none">
+   212→                {status?.master.clipEvents10s ?? 0}
+   213→              </div>
+   214→              <div className="console-label" style={{ fontSize: 6.5 }}>
+   215→                CLIPS / 10s
+   216→              </div>
+   217→            </div>
+   218→          </div>
+   219→
+   220→          {/* channel rows */}
+   221→          <div className="space-y-1.5 max-h-72 overflow-y-auto console-scroll pr-1">
+   222→            {(status?.channels.length ?? 0) === 0 && (
+   223→              <div className="text-[9px] text-[var(--console-text-faint)] py-2">
+   224→                No channels in the runtime — channels appear here when inputs are assigned.
+   225→              </div>
+   226→            )}
+   227→            {status?.channels.map((cs) => {
+   228→              const chName = useConsole.getState().channels.find((c) => c.id === cs.id)?.name ?? cs.id;
+   229→              const manualDb = cfg.manualChannelGain[cs.id] ?? 0;
+   230→              return (
+   231→                <div
+   232→                  key={cs.id}
+   233→                  className="console-panel-inset px-2 py-1.5 flex flex-wrap items-center gap-2"
+   234→                >
+   235→                  <LED on={cs.clip} color="red" size={6} />
+   236→                  <span
+   237→                    className="text-[9px] console-num w-24 truncate"
+   238→                    title={chName}
+   239→                    style={{ color: cs.active ? "var(--console-text)" : "var(--console-text-faint)" }}
+   240→                  >
+   241→                    {chName.toUpperCase()}
+   242→                  </span>
+   243→                  <LevelMeter
+   244→                    getLevel={() => getEngine().getChannelDriveLevel(cs.id)}
+   245→                    orientation="horizontal"
+   246→                    width={90}
+   247→                    height={10}
+   248→                    showHold={false}
+   249→                  />
+   250→                  <span className="console-num text-[8.5px] text-[var(--console-text-dim)] w-14 text-right">
+   251→                    {fmtDb(cs.rmsDb)} dB
+   252→                  </span>
+   253→                  <span
+   254→                    className="console-num text-[9px] w-16 text-right"
+   255→                    style={{
+   256→                      color:
+   257→                        cs.gainDb > 0.05
+   258→                          ? "var(--console-green)"
+   259→                          : cs.gainDb < -0.05
+   260→                            ? "var(--console-amber)"
+   261→                            : "var(--console-text-faint)",
+   262→                    }}
+   263→                  >
+   264→                    {auto ? (cs.engaged ? `AGC ${fmtDb(cs.gainDb)}` : "BYP") : `MNL ${fmtDb(manualDb)}`}
+   265→                  </span>
+   266→                  <div className="flex-1" />
+   267→                  {auto ? (
+   268→                    <button
+   269→                      onClick={() => setChannelAgcEngaged(cs.id, !cs.engaged)}
+   270→                      className={`h-5 px-1.5 rounded-sm border text-[7.5px] font-bold tracking-wider ${
+   271→                        cs.engaged
+   272→                          ? "border-[var(--console-green)]/60 text-[var(--console-green)]"
+   273→                          : "border-[var(--console-border)] text-[var(--console-text-faint)]"
+   274→                      }`}
+   275→                      title="Engage / bypass the harmonizer on this channel"
+   276→                    >
+   277→                      {cs.engaged ? "ENGAGED" : "BYPASS"}
+   278→                    </button>
+   279→                  ) : (
+   280→                    <div className="flex items-center gap-2">
+   281→                      {Math.abs(cs.suggestedDb) > 0.5 && cs.active && cs.engaged && (
+   282→                        <button
+   283→                          onClick={() => setChannelManualGain(cs.id, cs.suggestedDb)}
+   284→                          className="h-5 px-1.5 rounded-sm border border-[var(--console-amber-dim)] text-[7.5px] font-bold text-[var(--console-amber)]"
+   285→                          title={`Apply the suggested make-up gain (${fmtDb(cs.suggestedDb)} dB)`}
+   286→                        >
+   287→                          SUG {fmtDb(cs.suggestedDb)}
+   288→                        </button>
+   289→                      )}
+   290→                      <input
+   291→                        type="range"
+   292→                        min={-24}
+   293→                        max={24}
+   294→                        step={0.5}
+   295→                        value={manualDb}
+   296→                        onChange={(e) => setChannelManualGain(cs.id, parseFloat(e.target.value))}
+   297→                        className="w-28 accent-[var(--console-amber)]"
+   298→                        aria-label={`Manual make-up gain for ${chName}`}
+   299→                      />
+   300→                      <span className="console-num text-[8px] text-[var(--console-text-faint)] w-10">
+   301→                        {fmtDb(manualDb)} dB
+   302→                      </span>
+   303→                    </div>
+   304→                  )}
+   305→                </div>
+   306→              );
+   307→            })}
+   308→          </div>
+   309→
+   310→          <p className="text-[8.5px] text-[var(--console-text-faint)] leading-relaxed border-t border-[var(--console-border)] pt-2">
+   311→            Weak sources are lifted to the professional threshold (broadcast convention −18 dBFS RMS), gated
+   312→            below −55 dBFS so silence is never boosted, slew-limited (boost 2.5 dB/s, cut 12 dB/s — no
+   313→            pumping) and capped so peaks never cross the ceiling. AUTO rides the gains; MANUAL exposes the
+   314→            same stage as an explicit operator fader.
+   315→          </p>
+   316→        </div>
+   317→
+   318→        {/* CLIP GUARD */}
+   319→        <div className="console-panel p-3 space-y-3">
+   320→          <div className="flex items-center justify-between flex-wrap gap-2">
+   321→            <span className="console-label flex items-center gap-1.5">
+   322→              <ShieldAlert size={11} className="text-[var(--console-red)]" />
+   323→              CLIP GUARD — SMART FREQUENCY CUTOUT
+   324→            </span>
+   325→            <Pill
+   326→              state={cfg.guardOn ? "active" : "bypassed"}
+   327→              label="GUARD"
+   328→              onClick={() => updateIntelligence({ guardOn: !cfg.guardOn })}
+   329→              title="Clip detection + band strikes"
+   330→            />
+   331→          </div>
+   332→
+   333→          <div className="flex items-center justify-between console-panel-inset px-2 py-1.5">
+   334→            <span className="console-label" style={{ fontSize: 7.5 }}>
+   335→              HARMONIC SOFT CEILING — FINAL ANTI-CLIP STAGE
+   336→            </span>
+   337→            <Pill
+   338→              state={cfg.softCeilingOn ? "active" : "bypassed"}
+   339→              label={cfg.softCeilingOn ? "IN CIRCUIT" : "BYPASSED"}
+   340→              onClick={() => updateIntelligence({ softCeilingOn: !cfg.softCeilingOn })}
+   341→              title="Waveshaper after the limiter — |output| < 1.0 always, hard clipping impossible"
+   342→            />
+   343→          </div>
+   344→
+   345→          <div className="grid grid-cols-4 gap-2">
+   346→            <Knob
+   347→              label="SENSE"
+   348→              value={cfg.guardSensitivity}
+   349→              min={0.7}
+   350→              max={1}
+   351→              step={0.005}
+   352→              defaultValue={0.98}
+   353→              bypassed={!cfg.guardOn}
+   354→              onChange={(v) => updateIntelligence({ guardSensitivity: v })}
+   355→              fmt={(v) => v.toFixed(3)}
+   356→            />
+   357→            <Knob
+   358→              label="STRIKE"
+   359→              unit="dB"
+   360→              value={cfg.guardStepDb}
+   361→              min={0.5}
+   362→              max={12}
+   363→              step={0.5}
+   364→              defaultValue={3}
+   365→              bypassed={!cfg.guardOn}
+   366→              onChange={(v) => updateIntelligence({ guardStepDb: v })}
+   367→              fmt={(v) => `-${v.toFixed(1)}`}
+   368→            />
+   369→            <Knob
+   370→              label="MAX CUT"
+   371→              unit="dB"
+   372→              value={cfg.guardMaxCutDb}
+   373→              min={0}
+   374→              max={30}
+   375→              step={1}
+   376→              defaultValue={18}
+   377→              bypassed={!cfg.guardOn}
+   378→              onChange={(v) => updateIntelligence({ guardMaxCutDb: Math.round(v) })}
+   379→              fmt={(v) => `-${v.toFixed(0)}`}
+   380→            />
+   381→            <Knob
+   382→              label="RELEASE"
+   383→              unit="s"
+   384→              value={cfg.guardReleaseMs / 1000}
+   385→              min={0.5}
+   386→              max={10}
+   387→              step={0.5}
+   388→              defaultValue={3}
+   389→              bypassed={!cfg.guardOn}
+   390→              onChange={(v) => updateIntelligence({ guardReleaseMs: Math.round(v * 1000) })}
+   391→              fmt={(v) => v.toFixed(1)}
+   392→            />
+   393→          </div>
+   394→
+   395→          <GuardBars maxCut={cfg.guardMaxCutDb} />
+   396→
+   397→          <div className="flex items-center justify-between console-panel-inset px-2 py-1.5">
+   398→            <span className="text-[8px] text-[var(--console-text-faint)] leading-snug">
+   399→              Cuts recover +1 dB / 400 ms after {cfg.guardReleaseMs / 1000}s clean. Strikes land on the
+   400→              loudest / operator-boosted bands; broadband events pull the master trim instead.
+   401→            </span>
+   402→          </div>
+   403→        </div>
+   404→
+   405→        {/* SUGGESTIONS (manual mode) */}
+   406→        {!auto && (
+   407→          <div className="console-panel p-3 xl:col-span-3 space-y-2">
+   408→            <span className="console-label flex items-center gap-1.5">
+   409→              <Zap size={11} className="text-[var(--console-amber)]" />
+   410→              OPERATOR QUEUE — DETECTED ISSUES WAITING FOR YOUR DECISION
+   411→            </span>
+   412→            {(status?.master.suggestions.length ?? 0) === 0 ? (
+   413→              <div className="text-[9px] text-[var(--console-text-faint)] py-1">
+   414→                No pending suggestions. In MANUAL mode nothing is applied automatically — detection,
+   415→                attribution and level suggestions appear here the moment the guard sees trouble.
+   416→              </div>
+   417→            ) : (
+   418→              <div className="space-y-1.5">
+   419→                {status!.master.suggestions.map((sug) => (
+   420→                  <SuggestionRow
+   421→                    key={sug.id}
+   422→                    sug={sug}
+   423→                    onApply={() => applyGuardSuggestion(sug.id)}
+   424→                    onDismiss={() => dismissGuardSuggestion(sug.id)}
+   425→                  />
+   426→                ))}
+   427→              </div>
+   428→            )}
+   429→          </div>
+   430→        )}
+   431→
+   432→        {/* signal graph + engineering notes */}
+   433→        <div className="console-panel p-3 xl:col-span-3 space-y-2">
+   434→          <span className="console-label">WHERE THE INTELLIGENCE SITS — SIGNAL GRAPH INSERTION POINTS</span>
+   435→          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+   436→            <div className="console-panel-inset p-2.5 font-mono text-[8.5px] leading-relaxed text-[var(--console-text-dim)]">
+   437→              <div className="text-[var(--console-amber)] mb-1">PER CHANNEL</div>
+   438→              src → trim → pol → delay → HPF → LPF →
+   439→              <span className="text-[var(--console-green)]"> [AGC ★]</span> → GEQ → PEQ → COMP → fader → buses
+   440→              <div className="text-[var(--console-amber)] mt-2 mb-1">MASTER</div>
+   441→              MAIN → master GEQ →
+   442→              <span className="text-[var(--console-green)]"> [MASTER AGC ★]</span> →
+   443→              <span className="text-[var(--console-red)]"> [GUARD TRIM ★]</span> → limiter →
+   444→              <span className="text-[var(--console-red)]"> [SOFT CEILING ★]</span> → main out
+   445→              <div className="text-[var(--console-amber)] mt-2 mb-1">FREQUENCY CUTOUT TARGET</div>
+   446→              master 31-band GEQ — the only frequency-resolvable stage; cuts are composed with the
+   447→              programmed curve and recovered later.
+   448→            </div>
+   449→            <div className="text-[8.5px] text-[var(--console-text-faint)] leading-relaxed space-y-1.5">
+   450→              <p>
+   451→                <span className="text-[var(--console-text-dim)] font-bold">AGC pre-EQ</span> — broadcast
+   452→                convention: a stable drive level makes every downstream stage (EQ, compressor) behave
+   453→                predictably. The detector taps after the HPF/LPF so rumble and hiss never fool it.
+   454→              </p>
+   455→              <p>
+   456→                <span className="text-[var(--console-text-dim)] font-bold">Boost before the limiter</span> —
+   457→                the limiter stays the last protection; guard trims reduce limiter gain reduction for a
+   458→                cleaner sound.
+   459→              </p>
+   460→              <p>
+   461→                <span className="text-[var(--console-text-dim)] font-bold">Soft ceiling</span> — Web
+   462→                Audio&apos;s compressor has no look-ahead, so rare peaks can still overshoot. The waveshaper
+   463→                is near-linear below −4.4 dBFS and asymptotic at 1.0: peaks are rounded (harmonized), hard
+   464→                clipping is impossible upstream of the master gain. The guard measures the TRUE post-gain
+   465→                output, so even a hot OUT GAIN stage stays under watch.
+   466→              </p>
+   467→              <p>
+   468→                <span className="text-[var(--console-text-dim)] font-bold">Honest limits</span> — the
+   469→                supervisor runs at 10 Hz on analyser taps; transients shorter than one window are caught by
+   470→                the soft ceiling, not the AGC. True digital silence is never boosted (−55 dBFS gate).
+   471→              </p>
+   472→            </div>
+   473→          </div>
+   474→        </div>
+   475→      </div>
+   476→    </div>
+   477→  );
+   478→}
+   479→
+   480→// ---------------------------------------------------------------------------
+   481→// Sub components
+   482→// ---------------------------------------------------------------------------
+   483→
+   484→function Readout({
+   485→  label,
+   486→  value,
+   487→  fmt,
+   488→  red = false,
+   489→}: {
+   490→  label: string;
+   491→  value: number;
+   492→  fmt: (v: number) => string;
+   493→  red?: boolean;
+   494→}) {
+   495→  const v = value;
+   496→  return (
+   497→    <div className="text-right">
+   498→      <div
+   499→        className="console-num text-[13px] leading-none"
+   500→        style={{
+   501→          color:
+   502→            !red && v > 0.05
+   503→              ? "var(--console-green)"
+   504→              : v < -0.05
+   505→                ? red
+   506→                  ? "var(--console-red)"
+   507→                  : "var(--console-amber)"
+   508→                : "var(--console-text-dim)",
+   509→        }}
+   510→      >
+   511→        {fmt(v)}
+   512→      </div>
+   513→      <div className="console-label" style={{ fontSize: 6.5 }}>
+   514→        {label}
+   515→      </div>
+   516→    </div>
+   517→  );
+   518→}
+   519→
+   520→function MasterClipLed() {
+   521→  const [clip, setClip] = useState(false);
+   522→  useEffect(() => {
+   523→    const t = setInterval(() => {
+   524→      setClip(getEngine().getIntelligenceStatus().master.clip);
+   525→    }, 200);
+   526→    return () => clearInterval(t);
+   527→  }, []);
+   528→  return (
+   529→    <div
+   530→      className="w-2.5 h-2.5 rounded-full"
+   531→      style={{
+   532→        background: clip ? "var(--console-red)" : "#23262e",
+   533→        boxShadow: clip ? "0 0 8px var(--console-red)" : "none",
+   534→      }}
+   535→      title="Master clip indicator"
+   536→    />
+   537→  );
+   538→}
+   539→
+   540→function SuggestionRow({
+   541→  sug,
+   542→  onApply,
+   543→  onDismiss,
+   544→}: {
+   545→  sug: IntelSuggestion;
+   546→  onApply: () => void;
+   547→  onDismiss: () => void;
+   548→}) {
+   549→  const text =
+   550→    sug.kind === "band"
+   551→      ? `FREQUENCY CUT −${sug.cutDb.toFixed(1)} dB @ ${(sug.bands ?? []).map((i) => `${freqLabel(GEQ_BAND_FREQS[i])} Hz`).join(", ")}`
+   552→      : sug.kind === "broadband"
+   553→        ? `BROADBAND MASTER TRIM −${sug.cutDb.toFixed(1)} dB — energy spread across many bands`
+   554→        : `CHANNEL TRIM −${sug.cutDb.toFixed(1)} dB @ ${sug.channelName ?? ""} — channel overdriving`;
+   555→  return (
+   556→    <div className="console-panel-inset px-2.5 py-2 flex flex-wrap items-center gap-2">
+   557→      <LED on color={sug.kind === "broadband" ? "amber" : "red"} size={6} />
+   558→      <span className="text-[9px] console-num text-[var(--console-text)] flex-1 min-w-[200px]">{text}</span>
+   559→      <button
+   560→        onClick={onApply}
+   561→        className="h-6 px-2.5 rounded-sm border border-[var(--console-green)]/60 text-[8.5px] font-bold tracking-wider text-[var(--console-green)] hover:bg-[var(--console-green)]/10"
+   562→      >
+   563→        APPLY
+   564→      </button>
+   565→      <button
+   566→        onClick={onDismiss}
+   567→        className="h-6 px-2.5 rounded-sm border border-[var(--console-border)] text-[8.5px] font-bold tracking-wider text-[var(--console-text-dim)] hover:text-[var(--console-text)]"
+   568→      >
+   569→        DISMISS
+   570→      </button>
+   571→    </div>
+   572→  );
+   573→}
+   574→
+   575→/**
+   576→ * 31-band attribution display: post-GEQ band energy above the baseline,
+   577→ * applied guard cuts below it. Drawn in a rAF loop straight from the engine.
+   578→ */
+   579→function GuardBars({ maxCut }: { maxCut: number }) {
+   580→  const ref = useRef<HTMLCanvasElement>(null);
+   581→  useEffect(() => {
+   582→    let raf = 0;
+   583→    let alive = true;
+   584→    const draw = () => {
+   585→      if (!alive) return;
+   586→      const canvas = ref.current;
+   587→      if (canvas) {
+   588→        const ctx2d = canvas.getContext("2d");
+   589→        if (ctx2d) {
+   590→          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+   591→          const w = canvas.clientWidth;
+   592→          const h = canvas.clientHeight;
+   593→          canvas.width = w * dpr;
+   594→          canvas.height = h * dpr;
+   595→          ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+   596→          ctx2d.fillStyle = "#0b0d11";
+   597→          ctx2d.fillRect(0, 0, w, h);
+   598→
+   599→          const st = getEngine().getIntelligenceStatus();
+   600→          const n = GEQ_BAND_FREQS.length;
+   601→          const padL = 6;
+   602→          const padR = 6;
+   603→          const colW = (w - padL - padR) / n;
+   604→          const barW = Math.max(2, colW - 3);
+   605→          const upH = h * 0.55;
+   606→          const downH = h * 0.3;
+   607→          const baseY = h - downH - 8;
+   608→
+   609→          // baseline
+   610→          ctx2d.strokeStyle = "rgba(154,163,178,0.3)";
+   611→          ctx2d.beginPath();
+   612→          ctx2d.moveTo(padL, baseY);
+   613→          ctx2d.lineTo(w - padR, baseY);
+   614→          ctx2d.stroke();
+   615→
+   616→          for (let i = 0; i < n; i++) {
+   617→            const x = padL + i * colW + (colW - barW) / 2;
+   618→            // energy above baseline (−60..0 dB normalized)
+   619→            const e = Math.max(0, Math.min(1, (st.master.bandEnergyDb[i] + 60) / 60));
+   620→            if (e > 0.01) {
+   621→              ctx2d.fillStyle = "rgba(149,168,197,0.55)";
+   622→              ctx2d.fillRect(x, baseY - e * upH, barW, e * upH);
+   623→            }
+   624→            // guard cut below baseline
+   625→            const cut = Math.abs(st.master.guardCuts[i] ?? 0);
+   626→            if (cut > 0.01) {
+   627→              const dh = Math.min(1, cut / Math.max(1, maxCut)) * downH;
+   628→              ctx2d.fillStyle = "rgba(244,63,94,0.9)";
+   629→              ctx2d.fillRect(x, baseY + 2, barW, dh);
+   630→            }
+   631→            // strike marker
+   632→            if ((st.master.strikes[i] ?? 0) > 0) {
+   633→              ctx2d.fillStyle = "rgba(245,166,35,0.9)";
+   634→              ctx2d.fillRect(x, baseY + 2 + Math.min(1, cut / Math.max(1, maxCut)) * downH + 2, barW, 2);
+   635→            }
+   636→            // freq labels every 4th band
+   637→            if (i % 4 === 0 || i === n - 1) {
+   638→              ctx2d.fillStyle = "rgba(154,163,178,0.55)";
+   639→              ctx2d.font = "7px ui-monospace, monospace";
+   640→              ctx2d.fillText(freqLabel(GEQ_BAND_FREQS[i]), x - 2, h - 1);
+   641→            }
+   642→          }
+   643→        }
+   644→      }
+   645→      raf = requestAnimationFrame(draw);
+   646→    };
+   647→    raf = requestAnimationFrame(draw);
+   648→    return () => {
+   649→      alive = false;
+   650→      cancelAnimationFrame(raf);
+   651→    };
+   652→  }, [maxCut]);
+   653→
+   654→  return (
+   655→    <div className="space-y-1">
+   656→      <canvas
+   657→        ref={ref}
+   658→        className="w-full block rounded-sm"
+   659→        style={{ height: 150 }}
+   660→        aria-label="Clip guard band energy and cuts"
+   661→      />
+   662→      <div className="flex items-center gap-3 text-[7.5px] text-[var(--console-text-faint)]">
+   663→        <span className="flex items-center gap-1">
+   664→          <span className="inline-block w-2 h-2" style={{ background: "rgba(149,168,197,0.55)" }} />
+   665→          POST-EQ BAND ENERGY
+   666→        </span>
+   667→        <span className="flex items-center gap-1">
+   668→          <span className="inline-block w-2 h-2" style={{ background: "rgba(244,63,94,0.9)" }} />
+   669→          GUARD CUT
+   670→        </span>
+   671→        <span className="flex items-center gap-1">
+   672→          <span className="inline-block w-2 h-2" style={{ background: "rgba(245,166,35,0.9)" }} />
+   673→          STRIKE COUNT
+   674→        </span>
+   675→      </div>
+   676→    </div>
+   677→  );
+   678→}
+   679→

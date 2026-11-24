@@ -1,0 +1,53 @@
+# UDAC desktop packaging — Windows (NSIS installer + portable exe)
+# Build from the project root:
+#   bun run build:desktop   (Next.js standalone build + static/public copy)
+#   cd desktop && npm install && npm run dist:win
+# Output lands in desktop/release/.
+
+appId: com.udac.console
+productName: UDAC
+copyright: Copyright © UDAC Engineering
+
+directories:
+  output: release
+  buildResources: build
+
+# only the shell ships inside the asar; the web app ships as extra resources
+files:
+  - main.js
+  - preload.js
+  - package.json
+  - "!release"
+
+extraResources:
+  # the complete Next.js standalone server (web build output)
+  - from: ../.next/standalone
+    to: app-server
+    filter:
+      - "**/*"
+  - from: ../.next/static
+    to: app-server/.next/static
+  - from: ../public
+    to: app-server/public
+
+# ONE icon identity — generated from the same source as the web favicon/PWA
+# icons (scripts/make-icons.mjs): taskbar, window, installer, uninstaller.
+win:
+  icon: build/icon.ico
+  artifactName: UDAC-Setup-${version}.${ext}
+  target:
+    - nsis
+    - portable
+
+portable:
+  artifactName: UDAC-Portable-${version}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: UDAC
+  installerIcon: build/installerIcon.ico
+  uninstallerIcon: build/installerIcon.ico

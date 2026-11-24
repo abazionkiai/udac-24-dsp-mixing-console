@@ -1,0 +1,654 @@
+     1→"use client";
+     2→/**
+     3→ * ▸ PREAMP — THE UNIVERSAL INPUT STAGE.
+     4→ *
+     5→ * ONE pro preamp for the whole console, exactly like the shared input stage of
+     6→ * a large-format digital surface (Waves eMotion LV1 "selected channel" band):
+     7→ * the surface BINDS to whichever input is selected and edits that input's own
+     8→ * stored settings. Selecting a different input re-binds the surface — nothing
+     9→ * is duplicated per channel strip.
+    10→ *
+    11→ * Control order follows the canonical preamp law (input select → 48V → pad →
+    12→ * gain → trim → saturation → polarity → HPF/LPF → time-align → meter):
+    13→ *
+    14→ *   GAIN (the one long-throw slider)   input attenuation, PAD folded in ahead
+    15→ *   TRIM                               ±24 dB line trim after the gain stage
+    16→ *   DRIVE + CHARACTER                  true tanh/tape/iron soft saturation
+    17→ *   HPF / LPF                          conditioning filters (each with FREQ)
+    18→ *   TIME · CLIP GUARD                  phase/time alignment + peak protection
+    19→ *   PAD · 48V · Ø · CLASS              the hardware-style switch row
+    20→ *
+    21→ * Metering is the GAIN-STAGING tap: post GAIN+PAD+TRIM+DRIVE+Ø, pre
+    22→ * delay/filters/EQ. Ride GAIN for ≈ −18 dBFS RMS; the coach line says where
+    23→ * you actually are. 48 V is honest: browsers cannot switch hardware phantom
+    24→ * power, so it is tracked state + an advisory log — the interface must supply
+    25→ * it. Browser capture DSP (AEC / noise suppression / AGC) is defeated at
+    26→ * getUserMedia — shown as a status chip, not a fake toggle.
+    27→ *
+    28→ * The signal-flow ribbon at the right traces the whole channel with live
+    29→ * values (GAIN → PAD → SAT → Ø → HPF → PEQ → DYN → PAN → FADER) — one concept
+    30→ * replacing the LV1's cluttered middle band. Stage chips open the matching
+    31→ * workspace.
+    32→ */
+    33→import { useEffect, useRef, type ReactNode } from "react";
+    34→import { Lock, Radio } from "lucide-react";
+    35→import { getEngine } from "@/lib/audio/engine";
+    36→import { useConsole } from "@/store/consoleStore";
+    37→import type { ChannelCfg } from "@/lib/consoleTypes";
+    38→import { Fader, Knob, LevelMeter, IlluminatedButton, ToggleSwitch, LED } from "@/components/console/controls";
+    39→
+    40→const lin2db = (v: number) => (v > 1e-6 ? 20 * Math.log10(v) : -Infinity);
+    41→const fmtDb = (v: number) => (v === -Infinity || !Number.isFinite(v) ? "-∞" : v.toFixed(1));
+    42→
+    43→const GAIN_TICKS = [-60, -48, -36, -24, -18, -12, -6, 0];
+    44→
+    45→function sourceTag(ch: ChannelCfg): { label: string; tone: "live" | "gen" | "file" | "open" } {
+    46→  switch (ch.source) {
+    47→    case "live":
+    48→      return { label: ch.inputLabel ? "LIVE" : "LIVE*", tone: "live" };
+    49→    case "pink":
+    50→    case "white":
+    51→    case "sine":
+    52→    case "sweep":
+    53→      return { label: "GENERATOR", tone: "gen" };
+    54→    case "file":
+    55→      return { label: ch.hasFile ? "FILE" : "FILE*", tone: "file" };
+    56→    default:
+    57→      return { label: "OPEN", tone: "open" };
+    58→  }
+    59→}
+    60→
+    61→export default function PreampPanel() {
+    62→  const channels = useConsole((s) => s.channels);
+    63→  const selectedId = useConsole((s) => s.selectedChannel);
+    64→  const pinnedTo = useConsole((s) => s.preampPinnedTo);
+    65→  const togglePin = useConsole((s) => s.togglePreampPin);
+    66→  const select = useConsole((s) => s.selectChannel);
+    67→  const setWorkspace = useConsole((s) => s.setWorkspace);
+    68→  const update = useConsole((s) => s.updateChannel);
+    69→  const setPhantom = useConsole((s) => s.setChannelPhantom);
+    70→
+    71→  const boundId = pinnedTo ?? selectedId;
+    72→  const ch = channels.find((c) => c.id === boundId) ?? channels[0];
+    73→  const pinned = !!pinnedTo && channels.some((c) => c.id === pinnedTo);
+    74→
+    75→  if (!ch) {
+    76→    return (
+    77→      <section className="console-panel h-20 flex items-center justify-center" aria-label="Universal preamp">
+    78→        <span className="console-label">PREAMP STANDING BY — NO CHANNELS</span>
+    79→      </section>
+    80→    );
+    81→  }
+    82→
+    83→  const updateBound = (patch: Partial<ChannelCfg>) => update(ch.id, patch);
+    84→  const tag = sourceTag(ch);
+    85→
+    86→  return (
+    87→    <section className="console-panel console-texture shrink-0" role="region" aria-label="Universal preamp — shared input stage">
+    88→      {/* ── binding header — whose preamp is on the surface ─────────────── */}
+    89→      <div className="h-9 px-3 flex items-center gap-3 border-b border-[var(--console-border)]">
+    90→        <span className="text-[11px] font-bold tracking-[0.16em] text-[var(--console-amber)] whitespace-nowrap">
+    91→          PREAMP · UNIVERSAL INPUT STAGE
+    92→        </span>
+    93→
+    94→        {/* binding pill — the one control-surface identity line that matters */}
+    95→        <div
+    96→          className="flex items-center gap-2 h-6 px-2.5 rounded-sm border whitespace-nowrap"
+    97→          style={{
+    98→            borderColor: ch.color,
+    99→            background: `${ch.color}14`,
+   100→            color: ch.color,
+   101→          }}
+   102→          title={
+   103→            pinned
+   104→              ? `Pinned — the preamp stays on ${ch.name} while you select other channels`
+   105→              : `The preamp surface is bound to ${ch.name} (${ch.id.toUpperCase()}) — it follows channel selection`
+   106→          }
+   107→        >
+   108→          <span className="text-[10px] font-bold tracking-wider">
+   109→            {pinned ? "PINNED" : "PREAMP →"} {ch.id.replace("ch", "CH ").toUpperCase()} · {ch.name.toUpperCase()}
+   110→          </span>
+   111→          <span className="text-[8px] tracking-widest opacity-80">{tag.label}</span>
+   112→        </div>
+   113→
+   114→        <IlluminatedButton
+   115→          label={pinned ? "PINNED" : "PIN"}
+   116→          size="xs"
+   117→          color="yellow"
+   118→          active={pinned}
+   119→          onClick={togglePin}
+   120→          title={
+   121→            pinned
+   122→              ? "UNPIN — the preamp follows channel selection again"
+   123→              : "PIN the preamp to this input — selecting other channels will not rebind it (wrong-channel-edit protection)"
+   124→          }
+   125→        />
+   126→
+   127→        {/* 48 V state lamp — advisory, never a fake DSP claim */}
+   128→        <div
+   129→          className="flex items-center gap-1.5 h-6 px-2 rounded-sm border border-[var(--console-border)] whitespace-nowrap"
+   130→          title="48 V phantom state. Browsers cannot switch hardware phantom power — enable it on your audio interface for condenser microphones. The state is tracked and logged as an operating reminder."
+   131→        >
+   132→          <LED on={ch.phantom48} color="red" size={5} />
+   133→          <span className={`text-[8px] font-bold tracking-widest ${ch.phantom48 ? "text-[var(--console-red)]" : "text-[var(--console-text-faint)]"}`}>
+   134→            48V
+   135→          </span>
+   136→        </div>
+   137→
+   138→        {/* capture DSP status — already defeated at getUserMedia */}
+   139→        <div
+   140→          className="hidden lg:flex items-center gap-1.5 h-6 px-2 rounded-sm border border-[var(--console-border)] whitespace-nowrap"
+   141→          title="All live captures are opened with echo cancellation, noise suppression and auto gain control DISABLED — the raw, honest input reaches the preamp, like a real line/mic feed. (Browser DSP assists can never be re-enabled on a pro path.)"
+   142→        >
+   143→          <LED on={ch.source === "live"} color="green" size={5} />
+   144→          <span className="text-[8px] font-bold tracking-widest text-[var(--console-text-dim)]">
+   145→            CAPTURE DSP DEFEATED · AEC/NS/AGC OFF
+   146→          </span>
+   147→        </div>
+   148→
+   149→        <div className="flex-1" />
+   150→
+   151→        <div className="flex items-center gap-1.5 whitespace-nowrap" title="Gain-staging law: ride GAIN for −18 dBFS RMS at the PRE OUT meter; keep peaks below −6 dBFS">
+   152→          <Radio size={10} className="text-[var(--console-green)]" />
+   153→          <span className="text-[8px] tracking-widest text-[var(--console-text-dim)]">TARGET −18 dBFS RMS</span>
+   154→        </div>
+   155→      </div>
+   156→
+   157→      {/* ── the surface ────────────────────────────────────────────────── */}
+   158→      <div className="flex items-stretch gap-3 px-3 py-2" style={{ height: 232 }}>
+   159→        {/* GAIN — the one slider of the preamp */}
+   160→        <div className="flex flex-col items-center justify-center shrink-0">
+   161→          <Fader
+   162→            value={ch.sourceLevel}
+   163→            min={-60}
+   164→            max={0}
+   165→            height={150}
+   166→            width={44}
+   167→            defaultValue={-12}
+   168→            color={ch.color}
+   169→            ticks={GAIN_TICKS}
+   170→            onChange={(v) => updateBound({ sourceLevel: v })}
+   171→            label="GAIN"
+   172→          />
+   173→          <span className="text-[7px] tracking-widest text-[var(--console-text-faint)] mt-0.5">
+   174→            INPUT STAGE {ch.pad ? "· PAD −20" : ""}
+   175→          </span>
+   176→        </div>
+   177→
+   178→        {/* PRE OUT meter — the gain-staging tap */}
+   179→        <div className="flex flex-col items-center justify-center shrink-0">
+   180→          <LevelMeter
+   181→            getLevel={() => getEngine().getChannelInputLevel(ch.id)}
+   182→            width={10}
+   183→            height={150}
+   184→            segments={18}
+   185→            label="PRE OUT"
+   186→          />
+   187→        </div>
+   188→
+   189→        {/* numeric readouts + coach */}
+   190→        <InputReadout chId={ch.id} active={ch.source !== "open"} />
+   191→
+   192→        {/* stage controls */}
+   193→        <div className="shrink-0 flex flex-col justify-center gap-2 px-3 border-x border-[var(--console-border)]">
+   194→          <div className="flex items-start gap-2">
+   195→            <Knob
+   196→              size="sm"
+   197→              label="TRIM"
+   198→              unit="dB"
+   199→              value={ch.trim}
+   200→              min={-24}
+   201→              max={24}
+   202→              defaultValue={0}
+   203→              bipolar
+   204→              onChange={(v) => updateBound({ trim: v })}
+   205→              fmt={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`}
+   206→            />
+   207→            <Knob
+   208→              size="sm"
+   209→              label="DRIVE"
+   210→              unit="dB"
+   211→              value={ch.driveDb}
+   212→              min={0}
+   213→              max={12}
+   214→              defaultValue={0}
+   215→              bypassed={ch.driveDb <= 0}
+   216→              onChange={(v) => updateBound({ driveDb: Math.round(v * 10) / 10 })}
+   217→              fmt={(v) => (v <= 0 ? "OFF" : `+${v.toFixed(1)}`)}
+   218→            />
+   219→            <div className="flex flex-col items-center gap-1">
+   220→              <IlluminatedButton
+   221→                label="HPF"
+   222→                size="xs"
+   223→                color="green"
+   224→                active={ch.hpfOn}
+   225→                onClick={() => updateBound({ hpfOn: !ch.hpfOn })}
+   226→                title="HPF — preamp rumble/HP stage (same filter as the channel surface)"
+   227→              />
+   228→              <Knob
+   229→                size="sm"
+   230→                label="HPF FREQ"
+   231→                unit="Hz"
+   232→                value={ch.hpfFreq}
+   233→                min={20}
+   234→                max={8000}
+   235→                taper="log"
+   236→                defaultValue={100}
+   237→                bypassed={!ch.hpfOn}
+   238→                onChange={(v) => updateBound({ hpfFreq: Math.round(v) })}
+   239→                fmt={(v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v.toFixed(0))}
+   240→              />
+   241→            </div>
+   242→            <div className="flex flex-col items-center gap-1">
+   243→              <IlluminatedButton
+   244→                label="LPF"
+   245→                size="xs"
+   246→                color="green"
+   247→                active={ch.lpfOn}
+   248→                onClick={() => updateBound({ lpfOn: !ch.lpfOn })}
+   249→                title="LPF — hiss/RF ceiling above the program band"
+   250→              />
+   251→              <Knob
+   252→                size="sm"
+   253→                label="LPF FREQ"
+   254→                unit="Hz"
+   255→                value={ch.lpfFreq}
+   256→                min={2000}
+   257→                max={20000}
+   258→                taper="log"
+   259→                defaultValue={16000}
+   260→                bypassed={!ch.lpfOn}
+   261→                onChange={(v) => updateBound({ lpfFreq: Math.round(v) })}
+   262→                fmt={(v) => `${(v / 1000).toFixed(1)}k`}
+   263→              />
+   264→            </div>
+   265→            <Knob
+   266→              size="sm"
+   267→              label="TIME"
+   268→              unit="ms"
+   269→              value={ch.delayMs}
+   270→              min={0}
+   271→              max={200}
+   272→              defaultValue={0}
+   273→              onChange={(v) => updateBound({ delayMs: Math.round(v) })}
+   274→              fmt={(v) => (v <= 0 ? "0" : v.toFixed(0))}
+   275→            />
+   276→          </div>
+   277→          {/* character · clip guard · input class — the pro endowment row */}
+   278→          <div className="flex items-center justify-center gap-2">
+   279→            <div className="flex items-center gap-1">
+   280→              <span className="console-label" style={{ fontSize: 7 }} title="Saturation character — knee shape and harmonic balance of the DRIVE stage">
+   281→                CHAR
+   282→              </span>
+   283→              {(["tube", "tape", "trans"] as const).map((c) => (
+   284→                <IlluminatedButton
+   285→                  key={c}
+   286→                  label={c.toUpperCase()}
+   287→                  size="xs"
+   288→                  color="amber"
+   289→                  active={(ch.driveChar ?? "tube") === c}
+   290→                  onClick={() => updateBound({ driveChar: c })}
+   291→                  title={
+   292→                    c === "tube"
+   293→                      ? "TUBE — tanh soft clip, harmonics build early"
+   294→                      : c === "tape"
+   295→                        ? "TAPE — soft shoulder, gentlest transition"
+   296→                        : "TRANS — iron cubic knee, fast bend"
+   297→                  }
+   298→                />
+   299→              ))}
+   300→            </div>
+   301→            <IlluminatedButton
+   302→              label="CLIP GUARD"
+   303→              size="xs"
+   304→              color="yellow"
+   305→              active={ch.clipGuard}
+   306→              onClick={() => updateBound({ clipGuard: !ch.clipGuard })}
+   307→              title="Analog-style peak protection — 20:1 limiter at −1 dBFS on the preamp output, true hard bypass when off"
+   308→            />
+   309→            <div className="flex items-center gap-1">
+   310→              <span className="console-label" style={{ fontSize: 7 }} title="Input class — modeled source load, gain law and 48 V gating">
+   311→                CLASS
+   312→              </span>
+   313→              {(["mic", "line", "di"] as const).map((cls) => (
+   314→                <IlluminatedButton
+   315→                  key={cls}
+   316→                  label={cls.toUpperCase()}
+   317→                  size="xs"
+   318→                  color="green"
+   319→                  active={(ch.inputClass ?? "mic") === cls}
+   320→                  onClick={() => {
+   321→                    if (cls !== "mic" && ch.phantom48) {
+   322→                      updateBound({ inputClass: cls, phantom48: false });
+   323→                    } else {
+   324→                      updateBound({ inputClass: cls });
+   325→                    }
+   326→                  }}
+   327→                  title={`${cls.toUpperCase()} — ${cls === "mic" ? "balanced low-Z · 48 V capable · 1.2 kΩ" : cls === "line" ? "+4 dBu pro line · flat · 10 kΩ" : "Hi-Z instrument · cable model · 1 MΩ"}`}
+   328→                />
+   329→              ))}
+   330→            </div>
+   331→          </div>
+   332→          {/* hardware-style switch row — canonical order PAD · 48V · Ø */}
+   333→          <div className="flex items-center justify-between gap-3 px-1 pt-1 border-t border-[var(--console-border)]">
+   334→            <ToggleSwitch
+   335→              on={ch.pad}
+   336→              onToggle={(v) => updateBound({ pad: v })}
+   337→              label="PAD −20"
+   338→              color="amber"
+   339→            />
+   340→            <ToggleSwitch
+   341→              on={ch.phantom48}
+   342→              onToggle={(v) => setPhantom(ch.id, v)}
+   343→              label="48 V"
+   344→              color="red"
+   345→            />
+   346→            <ToggleSwitch
+   347→              on={ch.polarity}
+   348→              onToggle={(v) => updateBound({ polarity: v })}
+   349→              label="Ø INV"
+   350→              color="amber"
+   351→            />
+   352→          </div>
+   353→        </div>
+   354→
+   355→        {/* signal-flow ribbon — live trace of the bound channel */}
+   356→        <SignalFlow ch={ch} onSelectWorkspace={setWorkspace} />
+   357→      </div>
+   358→
+   359→      {/* ── input select rail — selecting an input binds the preamp to it ── */}
+   360→      <div className="h-8 px-2 flex items-center gap-1.5 border-t border-[var(--console-border)] overflow-x-auto console-scroll">
+   361→        <span className="console-label shrink-0 mr-1">INPUT SELECT</span>
+   362→        {channels.map((c) => {
+   363→          const isBound = c.id === ch.id;
+   364→          const isSelected = c.id === selectedId;
+   365→          return (
+   366→            <button
+   367→              key={c.id}
+   368→              onClick={() => {
+   369→                // an explicit pick on the preamp's own rail always rebinds —
+   370→                // unpin first so the surface follows this selection
+   371→                if (useConsole.getState().preampPinnedTo) togglePin();
+   372→                select(c.id);
+   373→              }}
+   374→              className={`shrink-0 h-6 px-2 rounded-sm border flex items-center gap-1.5 transition-colors duration-100 ${
+   375→                isBound ? "" : "hover:border-[var(--console-border-hi)]"
+   376→              }`}
+   377→              style={{
+   378→                borderColor: isBound ? c.color : "var(--console-border)",
+   379→                background: isBound ? `${c.color}18` : "transparent",
+   380→              }}
+   381→              title={
+   382→                isBound
+   383→                  ? `Bound — the preamp is on ${c.name}`
+   384→                  : `Select ${c.name} (${c.id.toUpperCase()}) — the preamp switches to this input's own settings`
+   385→              }
+   386→              aria-pressed={isBound}
+   387→              aria-label={`Bind preamp to ${c.name}`}
+   388→            >
+   389→              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: c.color }} />
+   390→              <span className="text-[7px] console-num text-[var(--console-text-faint)] shrink-0">
+   391→                {c.id.replace("ch", "CH")}
+   392→              </span>
+   393→              <span
+   394→                className={`text-[9px] font-semibold truncate max-w-[92px] ${
+   395→                  isBound ? "" : "text-[var(--console-text-dim)]"
+   396→                }`}
+   397→                style={isBound ? { color: "var(--console-text)" } : undefined}
+   398→              >
+   399→                {c.name.toUpperCase()}
+   400→              </span>
+   401→              <LED on={c.source !== "open"} color={c.source === "live" ? "green" : "amber"} size={4} />
+   402→              {isSelected && !isBound && (
+   403→                <span className="text-[6px] tracking-widest text-[var(--console-text-faint)] shrink-0">SEL</span>
+   404→              )}
+   405→            </button>
+   406→          );
+   407→        })}
+   408→        <span className="flex-1" />
+   409→        <span className="text-[7px] tracking-wider text-[var(--console-text-faint)] whitespace-nowrap hidden xl:inline">
+   410→          ONE PREAMP · EVERY INPUT KEEPS ITS OWN SETTINGS · SELECTING AN INPUT SWITCHES THE SURFACE
+   411→        </span>
+   412→      </div>
+   413→    </section>
+   414→  );
+   415→}
+   416→
+   417→// ---------------------------------------------------------------------------
+   418→/** Preamp output readouts — rAF-polled straight into the DOM, zero React churn. */
+   419→function InputReadout({ chId, active }: { chId: string; active: boolean }) {
+   420→  const rmsRef = useRef<HTMLSpanElement>(null);
+   421→  const peakRef = useRef<HTMLSpanElement>(null);
+   422→  const clipRef = useRef<HTMLSpanElement>(null);
+   423→  const coachRef = useRef<HTMLDivElement>(null);
+   424→
+   425→  useEffect(() => {
+   426→    let raf = 0;
+   427→    let alive = true;
+   428→    const clip = { until: 0, on: false };
+   429→    const loop = () => {
+   430→      if (!alive) return;
+   431→      const { peak, rms } = getEngine().getChannelInputLevel(chId);
+   432→      const rmsDb = lin2db(rms);
+   433→      const peakDb = lin2db(peak);
+   434→      if (peak >= 0.985) clip.until = performance.now() + 1500;
+   435→      clip.on = performance.now() < clip.until;
+   436→
+   437→      if (rmsRef.current) rmsRef.current.textContent = fmtDb(rmsDb);
+   438→      if (peakRef.current) {
+   439→        peakRef.current.textContent = fmtDb(peakDb);
+   440→        peakRef.current.style.color = peakDb > -6 ? "var(--console-yellow)" : "var(--sig-green)";
+   441→      }
+   442→      if (clipRef.current) {
+   443→        clipRef.current.style.opacity = clip.on ? "1" : "0.15";
+   444→        clipRef.current.className = `text-[8px] font-bold tracking-widest ${clip.on ? "text-[var(--console-red)] console-blink" : "text-[var(--console-red)]"}`;
+   445→      }
+   446→      if (coachRef.current) {
+   447→        let text = "";
+   448→        let color = "var(--console-text-faint)";
+   449→        if (!active) {
+   450→          text = "NO INPUT — CHANNEL OPEN";
+   451→        } else if (rmsDb === -Infinity || rmsDb < -45) {
+   452→          text = "SILENT — CHECK SOURCE / 48 V";
+   453→        } else if (rmsDb < -24) {
+   454→          text = "LOW — RAISE GAIN";
+   455→          color = "var(--console-yellow)";
+   456→        } else if (rmsDb <= -14) {
+   457→          text = "NOMINAL — GAIN STAGED";
+   458→          color = "var(--console-green)";
+   459→        } else if (rmsDb <= -8) {
+   460→          text = "HOT — WATCH PEAKS";
+   461→          color = "var(--console-yellow)";
+   462→        } else {
+   463→          text = "TOO HOT — CUT GAIN / PAD IN";
+   464→          color = "var(--console-red)";
+   465→        }
+   466→        coachRef.current.textContent = text;
+   467→        coachRef.current.style.color = color;
+   468→      }
+   469→      raf = requestAnimationFrame(loop);
+   470→    };
+   471→    raf = requestAnimationFrame(loop);
+   472→    return () => {
+   473→      alive = false;
+   474→      cancelAnimationFrame(raf);
+   475→    };
+   476→  }, [chId, active]);
+   477→
+   478→  return (
+   479→    <div className="w-[168px] shrink-0 flex flex-col justify-center gap-1.5 px-1">
+   480→      <div className="flex items-baseline justify-between gap-2">
+   481→        <span className="console-label">PRE RMS</span>
+   482→        <span ref={rmsRef} className="console-num text-[13px] font-semibold text-[var(--sig-green)]" style={{ textShadow: "0 0 8px var(--sig-green-glow)" }}>
+   483→          -∞
+   484→        </span>
+   485→      </div>
+   486→      <div className="flex items-baseline justify-between gap-2">
+   487→        <span className="console-label">PRE PEAK</span>
+   488→        <span ref={peakRef} className="console-num text-[13px] font-semibold text-[var(--sig-green)]">
+   489→          -∞
+   490→        </span>
+   491→      </div>
+   492→      <div className="flex items-center justify-between gap-2">
+   493→        <span className="console-label">CLIP</span>
+   494→        <span ref={clipRef} className="text-[8px] font-bold tracking-widest text-[var(--console-red)]" style={{ opacity: 0.15 }}>
+   495→          ●
+   496→        </span>
+   497→      </div>
+   498→      <div
+   499→        ref={coachRef}
+   500→        className="console-panel-inset h-6 px-2 flex items-center text-[8px] font-bold tracking-widest rounded-sm"
+   501→        title="Gain-staging coach — ride GAIN so PRE RMS sits near −18 dBFS with peaks below −6 dBFS"
+   502→      >
+   503→        NO INPUT — CHANNEL OPEN
+   504→      </div>
+   505→    </div>
+   506→  );
+   507→}
+   508→
+   509→// ---------------------------------------------------------------------------
+   510→/** Live gain-reduction segment for the DYN flow chip. */
+   511→function LiveGr({ chId, on }: { chId: string; on: boolean }) {
+   512→  const ref = useRef<HTMLSpanElement>(null);
+   513→  useEffect(() => {
+   514→    if (!on) return;
+   515→    let raf = 0;
+   516→    let alive = true;
+   517→    const loop = () => {
+   518→      if (!alive) return;
+   519→      const gr = getEngine().getChannelGr(chId);
+   520→      if (ref.current) ref.current.textContent = gr < -0.05 ? `${gr.toFixed(1)} GR` : "0.0 GR";
+   521→      raf = requestAnimationFrame(loop);
+   522→    };
+   523→    raf = requestAnimationFrame(loop);
+   524→    return () => {
+   525→      alive = false;
+   526→      cancelAnimationFrame(raf);
+   527→    };
+   528→  }, [chId, on]);
+   529→  return <span ref={ref}>{on ? "0.0 GR" : "—"}</span>;
+   530→}
+   531→
+   532→/** One stage of the signal-flow ribbon. */
+   533→function FlowChip({
+   534→  label,
+   535→  value,
+   536→  on,
+   537→  onClick,
+   538→  title,
+   539→}: {
+   540→  label: string;
+   541→  value: ReactNode;
+   542→  on: boolean;
+   543→  onClick?: () => void;
+   544→  title?: string;
+   545→}) {
+   546→  const clickable = !!onClick;
+   547→  return (
+   548→    <button
+   549→      onClick={onClick}
+   550→      disabled={!clickable}
+   551→      title={title}
+   552→      className={`h-8 px-2 rounded-sm border flex flex-col items-center justify-center gap-0 min-w-[52px] ${
+   553→        clickable ? "hover:border-[var(--console-amber-dim)] cursor-pointer" : "cursor-default"
+   554→      }`}
+   555→      style={{
+   556→        borderColor: on ? "var(--console-green-dim)" : "var(--console-border)",
+   557→        background: on ? "rgba(52, 209, 123, 0.07)" : "transparent",
+   558→      }}
+   559→    >
+   560→      <span className="text-[7px] tracking-widest text-[var(--console-text-faint)] leading-none">{label}</span>
+   561→      <span
+   562→        className={`console-num text-[9px] leading-tight ${on ? "text-[var(--console-green)]" : "text-[var(--console-text-dim)]"}`}
+   563→      >
+   564→        {value}
+   565→      </span>
+   566→    </button>
+   567→  );
+   568→}
+   569→
+   570→/** The whole live channel trace: GAIN → PAD → SAT → Ø → HPF → PEQ → DYN → PAN → FADER → SENDS. */
+   571→function SignalFlow({ ch, onSelectWorkspace }: { ch: ChannelCfg; onSelectWorkspace: (w: "channel" | "dynamics") => void }) {
+   572→  const peqActive = ch.peqBands.filter((b) => b.on && (b.gain !== 0 || b.type.includes("pass") || b.type === "notch")).length;
+   573→  const sendsActive = Object.entries(ch.sends).filter(([id, v]) => id !== "MAIN" && v > -59).length;
+   574→  const effGain = ch.sourceLevel + (ch.pad ? -20 : 0);
+   575→
+   576→  return (
+   577→    <div className="flex-1 min-w-0 flex flex-col justify-center gap-2 pl-1">
+   578→      <div className="flex items-center gap-2">
+   579→        <span className="console-label shrink-0">SIGNAL FLOW · {ch.id.toUpperCase()}</span>
+   580→        <span className="text-[7px] tracking-wider text-[var(--console-text-faint)] hidden xl:inline">
+   581→          LIVE VALUES — CLICK A STAGE TO OPEN ITS SURFACE
+   582→        </span>
+   583→      </div>
+   584→      <div className="flex items-center gap-1.5 flex-wrap">
+   585→        <FlowChip
+   586→          label="GAIN"
+   587→          value={fmtDb(effGain)}
+   588→          on={ch.source !== "open"}
+   589→          title="Preamp input stage — GAIN with PAD folded in (dB)"
+   590→        />
+   591→        <FlowChip label="PAD" value={ch.pad ? "−20" : "OFF"} on={ch.pad} title="Input pad — −20 dB ahead of the gain stage" />
+   592→        <FlowChip
+   593→          label="SAT"
+   594→          value={ch.driveDb > 0 ? `+${ch.driveDb.toFixed(1)}` : "OFF"}
+   595→          on={ch.driveDb > 0}
+   596→          title="Analog-style soft saturation — true tanh curve, unity-normalized"
+   597→        />
+   598→        <FlowChip label="Ø" value={ch.polarity ? "INV" : "0°"} on={ch.polarity} title="Polarity — 180° invert for phase alignment" />
+   599→        <FlowChip
+   600→          label="HPF"
+   601→          value={ch.hpfOn ? (ch.hpfFreq >= 1000 ? `${(ch.hpfFreq / 1000).toFixed(1)}k` : `${Math.round(ch.hpfFreq)}`) : "OFF"}
+   602→          on={ch.hpfOn}
+   603→          onClick={() => onSelectWorkspace("channel")}
+   604→          title="High-pass filter — open the channel surface"
+   605→        />
+   606→        <FlowChip
+   607→          label="PEQ"
+   608→          value={ch.peqOn ? `${peqActive}/4` : "OFF"}
+   609→          on={ch.peqOn && peqActive > 0}
+   610→          onClick={() => onSelectWorkspace("channel")}
+   611→          title="Parametric EQ — active band count; open the channel surface"
+   612→        />
+   613→        <FlowChip
+   614→          label="DYN"
+   615→          value={ch.compOn ? <LiveGr chId={ch.id} on={ch.compOn} /> : "OFF"}
+   616→          on={ch.compOn}
+   617→          onClick={() => onSelectWorkspace("dynamics")}
+   618→          title="Compressor — live gain reduction; open the dynamics surface"
+   619→        />
+   620→        <FlowChip
+   621→          label="PAN"
+   622→          value={Math.abs(ch.pan) < 0.02 ? "C" : `${ch.pan < 0 ? "L" : "R"}${Math.round(Math.abs(ch.pan) * 100)}`}
+   623→          on={Math.abs(ch.pan) >= 0.02}
+   624→          title="Pan position"
+   625→        />
+   626→        <FlowChip
+   627→          label="FADER"
+   628→          value={ch.fader <= -59.5 ? "-∞" : fmtDb(ch.fader)}
+   629→          on={ch.fader > -59.5}
+   630→          title="Channel fader — the mix level (on the strips below)"
+   631→        />
+   632→        <FlowChip
+   633→          label="SENDS"
+   634→          value={`${sendsActive}/${Math.max(0, Object.keys(ch.sends).filter((id) => id !== "MAIN").length)}`}
+   635→          on={sendsActive > 0}
+   636→          onClick={() => onSelectWorkspace("channel")}
+   637→          title="Active AUX sends; open the channel surface"
+   638→        />
+   639→      </div>
+   640→    </div>
+   641→  );
+   642→}
+   643→
+   644→/** Unpinned-bound visual hint for the strips (exported for reuse). */
+   645→export function PreampPinHint() {
+   646→  const pinned = useConsole((s) => s.preampPinnedTo);
+   647→  if (!pinned) return null;
+   648→  return (
+   649→    <span className="flex items-center gap-1 text-[8px] font-bold tracking-widest text-[var(--console-yellow)]">
+   650→      <Lock size={9} /> PREAMP PINNED
+   651→    </span>
+   652→  );
+   653→}
+   654→

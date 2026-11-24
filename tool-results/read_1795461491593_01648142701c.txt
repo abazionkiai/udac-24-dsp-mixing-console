@@ -1,0 +1,1311 @@
+     1→/**
+     2→ * UNIVERSAL DIGITAL AUDIO CONSOLE — Web Audio Engine
+     3→ *
+     4→ * One engine. One authoritative runtime graph. Real DSP.
+     5→ *
+     6→ * Signal flow (per channel):
+     7→ *   source → srcGain → trim → polarity → delay → HPF → LPF
+     8→ *   → [31-band GEQ instance (rack-assigned, shareable across paths)]
+     9→ *   → PEQ (4 biquads) → compressor → fader → pan
+    10→ *   → MAIN bus send + AUX1..4 sends (post-fader)
+    11→ *
+    12→ * MAIN bus:  input → [GEQ] → fader → output → master GEQ (31-band)
+    13→ *            → limiter → main out (full-range) ─┬→ analyser / record
+    14→ *                                                ├→ monitor (selectable)
+    15→ *                                                └→ crossover split (bands)
+    16→ * AUX buses: input → [GEQ] → fader → output
+    17→ */
+    18→import {
+    19→  dbToGain,
+    20→  clamp,
+    21→  renderPinkNoise,
+    22→  renderWhiteNoise,
+    23→  renderSweep,
+    24→  analysePcmBlock,
+    25→  crossoverSpecs,
+    26→  type SlopeDb,
+    27→} from "./dsp";
+    28→import {
+    29→  createGeqRuntime,
+    30→  applyGeqBands,
+    31→  setGeqBypass,
+    32→  type GeqRuntime,
+    33→} from "./geq31";
+    34→
+    35→// ---------------------------------------------------------------------------
+    36→// Public types (mirrored by the Zustand store)
+    37→// ---------------------------------------------------------------------------
+    38→/**
+    39→ * Channel input source types.
+    40→ *  open  — unassigned: no source node, channel inactive (production default)
+    41→ *  live  — a real hardware input (microphone / line) captured via getUserMedia
+    42→ *  pink / white / sine / sweep — user-assigned test generators
+    43→ *  file  — user-loaded decoded audio playback
+    44→ */
+    45→export type SourceType = "open" | "live" | "pink" | "white" | "sine" | "sweep" | "file";
+    46→
+    47→export interface InputDeviceInfo {
+    48→  deviceId: string;
+    49→  label: string;
+    50→  default: boolean;
+    51→}
+    52→
+    53→export interface PeqBandState {
+    54→  on: boolean;
+    55→  type: "peaking" | "lowshelf" | "highshelf" | "notch" | "lowpass" | "highpass";
+    56→  freq: number;
+    57→  gain: number;
+    58→  q: number;
+    59→}
+    60→
+    61→export interface CompState {
+    62→  on: boolean;
+    63→  threshold: number;
+    64→  ratio: number;
+    65→  attack: number;
+    66→  release: number;
+    67→  knee: number;
+    68→  makeup: number;
+    69→}
+    70→
+    71→export interface ChannelParams {
+    72→  id: string;
+    73→  name: string;
+    74→  source: SourceType;
+    75→  sourceLevel: number; // dB
+    76→  sineFreq: number;
+    77→  hasFile: boolean;
+    78→  /** live hardware input bound to this channel (null = unassigned/open) */
+    79→  inputDeviceId: string | null;
+    80→  /** device label at assignment time — drives the channel name */
+    81→  inputLabel: string | null;
+    82→  trim: number; // dB
+    83→  polarity: boolean;
+    84→  delayMs: number;
+    85→  hpfOn: boolean;
+    86→  hpfFreq: number;
+    87→  lpfOn: boolean;
+    88→  lpfFreq: number;
+    89→  peqOn: boolean;
+    90→  peqBands: PeqBandState[];
+    91→  compOn: boolean;
+    92→  comp: CompState;
+    93→  geqInstanceId: string | null;
+    94→  fader: number; // dB (-60..+10)
+    95→  pan: number; // -1..1
+    96→  mute: boolean;
+    97→  solo: boolean;
+    98→  sends: Record<string, number>; // busId → dB
+    99→}
+   100→
+   101→export interface BusParams {
+   102→  id: string; // MAIN | AUX1..AUX4
+   103→  name: string;
+   104→  fader: number;
+   105→  mute: boolean;
+   106→  geqInstanceId: string | null; // AUX buses only (MAIN uses the master GEQ)
+   107→}
+   108→
+   109→export interface CrossoverParams {
+   110→  enabled: boolean;
+   111→  ways: 2 | 3 | 4;
+   112→  points: number[]; // ways-1 crossover frequencies
+   113→  slope: SlopeDb;
+   114→  bandGains: number[]; // dB per band
+   115→  bandPolarity: boolean[];
+   116→  bandDelays: number[]; // ms
+   117→}
+   118→
+   119→export interface MasterParams {
+   120→  monitorSource: string; // MAIN | AUXn | BAND:i
+   121→  limiterOn: boolean;
+   122→  limiterCeiling: number; // dB
+   123→  outGain: number; // dB
+   124→  masterGeqId: string;
+   125→}
+   126→
+   127→export interface EngineSnapshot {
+   128→  channels: ChannelParams[];
+   129→  buses: BusParams[];
+   130→  geqInstances: Array<{ id: string; bands: number[]; bypass: boolean; range: number }>;
+   131→  crossover: CrossoverParams;
+   132→  master: MasterParams;
+   133→}
+   134→
+   135→// ---------------------------------------------------------------------------
+   136→// Runtime records
+   137→// ---------------------------------------------------------------------------
+   138→interface SourceRt {
+   139→  node: AudioNode;
+   140→  type: SourceType;
+   141→  stop: () => void;
+   142→}
+   143→
+   144→interface ChannelRt {
+   145→  id: string;
+   146→  source: SourceRt | null;
+   147→  srcGain: GainNode;
+   148→  trim: GainNode;
+   149→  pol: GainNode;
+   150→  delay: DelayNode;
+   151→  hpf: BiquadFilterNode;
+   152→  lpf: BiquadFilterNode;
+   153→  preGeq: GainNode;
+   154→  postGeq: GainNode;
+   155→  peq: BiquadFilterNode[];
+   156→  compIn: GainNode;
+   157→  compWet: GainNode;
+   158→  compDry: GainNode;
+   159→  comp: DynamicsCompressorNode;
+   160→  compOn: boolean;
+   161→  makeup: GainNode;
+   162→  fader: GainNode;
+   163→  panner: StereoPannerNode;
+   164→  analyser: AnalyserNode;
+   165→  sends: Map<string, GainNode>; // AUX sends (post-fader)
+   166→  fileBuffer: AudioBuffer | null;
+   167→  /** persistent hardware input tap (live source) */
+   168→  streamNode: MediaStreamAudioSourceNode | null;
+   169→  streamDeviceId: string | null;
+   170→  pcm: Float32Array<ArrayBuffer>;
+   171→}
+   172→
+   173→interface BusRt {
+   174→  id: string;
+   175→  input: GainNode;
+   176→  preGeq: GainNode;
+   177→  postGeq: GainNode;
+   178→  fader: GainNode;
+   179→  analyser: AnalyserNode;
+   180→  output: GainNode;
+   181→  pcm: Float32Array<ArrayBuffer>;
+   182→}
+   183→
+   184→interface BandRt {
+   185→  input: GainNode;
+   186→  filters: BiquadFilterNode[];
+   187→  gain: GainNode;
+   188→  pol: GainNode;
+   189→  delay: DelayNode;
+   190→  analyser: AnalyserNode;
+   191→  output: GainNode;
+   192→  pcm: Float32Array<ArrayBuffer>;
+   193→}
+   194→
+   195→export interface EngineStats {
+   196→  sampleRate: number;
+   197→  baseLatencyMs: number | null;
+   198→  outputLatencyMs: number | null;
+   199→  state: string;
+   200→  nodeCount: number;
+   201→  xruns: number;
+   202→  callbackTotal: number;
+   203→  stabilityPct: number | null;
+   204→}
+   205→
+   206→export interface LevelSample {
+   207→  peak: number;
+   208→  rms: number;
+   209→}
+   210→
+   211→const CPU_PROBE_CODE = `
+   212→class CpuProbeProcessor extends AudioWorkletProcessor {
+   213→  constructor() {
+   214→    super();
+   215→    this.last = -1;
+   216→    this.late = 0;
+   217→    this.total = 0;
+   218→    this.period = 128 / sampleRate;
+   219→  }
+   220→  process(_inputs, _outputs) {
+   221→    const now = currentTime;
+   222→    if (this.last >= 0) {
+   223→      const delta = now - this.last;
+   224→      this.total++;
+   225→      if (delta > this.period * 1.75) this.late++;
+   226→      if (this.total % 200 === 0) {
+   227→        this.port.postMessage({ late: this.late, total: this.total });
+   228→      }
+   229→    }
+   230→    this.last = now;
+   231→    return true;
+   232→  }
+   233→}
+   234→registerProcessor('cpu-probe', CpuProbeProcessor);
+   235→`;
+   236→
+   237→// ---------------------------------------------------------------------------
+   238→// Engine
+   239→// ---------------------------------------------------------------------------
+   240→export class AudioEngine {
+   241→  ctx: AudioContext | null = null;
+   242→  private started = false;
+   243→
+   244→  private channels = new Map<string, ChannelRt>();
+   245→  private buses = new Map<string, BusRt>();
+   246→  private rack = new Map<string, GeqRuntime>();
+   247→  private bands: BandRt[] = [];
+   248→  private nodeCount = 0;
+   249→
+   250→  // master chain (built in start())
+   251→  private masterPreGeq: GainNode | null = null;
+   252→  private masterPostGeq: GainNode | null = null;
+   253→  private limiterIn: GainNode | null = null;
+   254→  private limiterWet: GainNode | null = null;
+   255→  private limiterDry: GainNode | null = null;
+   256→  private limiter: DynamicsCompressorNode | null = null;
+   257→  private mainOut: GainNode | null = null;
+   258→  private xoverFeed: GainNode | null = null;
+   259→  private monitorGain: GainNode | null = null;
+   260→  private monitorSelectId = "MAIN";
+   261→  private monitorSelectNode: AudioNode | null = null;
+   262→
+   263→  // analysis
+   264→  masterAnalyser: AnalyserNode | null = null; // post main-out (sum)
+   265→  masterAnalyserL: AnalyserNode | null = null; // left channel tap
+   266→  masterAnalyserR: AnalyserNode | null = null; // right channel tap
+   267→  preEqAnalyser: AnalyserNode | null = null; // pre master-GEQ
+   268→  private masterPcm = new Float32Array(2048);
+   269→  private masterPcmL = new Float32Array(1024);
+   270→  private masterPcmR = new Float32Array(1024);
+   271→
+   272→  // buffers
+   273→  private pinkBuf: AudioBuffer | null = null;
+   274→  private whiteBuf: AudioBuffer | null = null;
+   275→  private sweepBuf: AudioBuffer | null = null;
+   276→
+   277→  // live hardware input streams, shared per device across channels
+   278→  private inputStreams = new Map<string, MediaStream>();
+   279→
+   280→  // telemetry
+   281→  private probe: AudioWorkletNode | null = null;
+   282→  private xruns = 0;
+   283→  private callbackTotal = 0;
+   284→
+   285→  // recording
+   286→  private recDest: MediaStreamAudioDestinationNode | null = null;
+   287→  private recorder: MediaRecorder | null = null;
+   288→  private recChunks: Blob[] = [];
+   289→
+   290→  // events
+   291→  onLog: ((level: "info" | "warn" | "error", msg: string) => void) | null = null;
+   292→
+   293→  get isStarted(): boolean {
+   294→    return this.started && this.ctx !== null;
+   295→  }
+   296→
+   297→  private log(level: "info" | "warn" | "error", msg: string) {
+   298→    this.onLog?.(level, msg);
+   299→  }
+   300→
+   301→  // -- node factories (count every real node for honest telemetry) -----------
+   302→  private g(): GainNode {
+   303→    this.nodeCount++;
+   304→    return this.ctx!.createGain();
+   305→  }
+   306→  private bq(type: BiquadFilterType): BiquadFilterNode {
+   307→    this.nodeCount++;
+   308→    const n = this.ctx!.createBiquadFilter();
+   309→    n.type = type;
+   310→    return n;
+   311→  }
+   312→  private an(fft = 512): AnalyserNode {
+   313→    this.nodeCount++;
+   314→    const n = this.ctx!.createAnalyser();
+   315→    n.fftSize = fft;
+   316→    n.smoothingTimeConstant = 0.55;
+   317→    return n;
+   318→  }
+   319→
+   320→  // ---------------------------------------------------------------------------
+   321→  // Lifecycle
+   322→  // ---------------------------------------------------------------------------
+   323→  async start(): Promise<void> {
+   324→    if (this.started) return;
+   325→    const ctx = new AudioContext({ latencyHint: "interactive" });
+   326→    this.ctx = ctx;
+   327→    await ctx.resume();
+   328→
+   329→    this.pinkBuf = renderPinkNoise(ctx);
+   330→    this.whiteBuf = renderWhiteNoise(ctx);
+   331→    this.sweepBuf = renderSweep(ctx);
+   332→
+   333→    // ---- master chain ----
+   334→    this.masterPreGeq = this.g(); // fed by MAIN bus output
+   335→    this.masterPostGeq = this.g();
+   336→    this.masterPreGeq.connect(this.masterPostGeq); // direct until a GEQ is assigned
+   337→    this.preEqAnalyser = this.an(4096);
+   338→    this.masterPreGeq.connect(this.preEqAnalyser);
+   339→
+   340→    this.limiterIn = this.g();
+   341→    this.limiterWet = this.g();
+   342→    this.limiterDry = this.g();
+   343→    this.limiter = ctx.createDynamicsCompressor();
+   344→    this.nodeCount++;
+   345→    this.mainOut = this.g();
+   346→    this.xoverFeed = this.g();
+   347→
+   348→    this.masterPostGeq.connect(this.limiterIn);
+   349→    this.limiterIn.connect(this.limiterWet);
+   350→    this.limiterIn.connect(this.limiterDry);
+   351→    this.limiterWet.connect(this.limiter);
+   352→    this.limiterDry.connect(this.limiter);
+   353→    this.limiter.connect(this.mainOut);
+   354→
+   355→    this.masterAnalyser = this.an(8192);
+   356→    this.mainOut.connect(this.masterAnalyser);
+   357→    this.mainOut.connect(this.xoverFeed);
+   358→
+   359→    // true L/R output metering (post main-out channel splitter)
+   360→    const splitter = ctx.createChannelSplitter(2);
+   361→    this.nodeCount++;
+   362→    this.masterAnalyserL = this.an(1024);
+   363→    this.masterAnalyserR = this.an(1024);
+   364→    this.mainOut.connect(splitter);
+   365→    splitter.connect(this.masterAnalyserL, 0);
+   366→    splitter.connect(this.masterAnalyserR, 1);
+   367→
+   368→    // ---- buses ----
+   369→    for (const id of ["MAIN", "AUX1", "AUX2", "AUX3", "AUX4"]) this.createBus(id);
+   370→
+   371→    // ---- monitor path ----
+   372→    this.monitorGain = this.g();
+   373→    this.monitorGain.gain.value = 0.9;
+   374→    this.monitorGain.connect(ctx.destination);
+   375→    this.setMonitorSource("MAIN", true);
+   376→
+   377→    // ---- record tap ----
+   378→    this.recDest = ctx.createMediaStreamDestination();
+   379→    this.mainOut.connect(this.recDest);
+   380→
+   381→    // ---- CPU telemetry worklet (best effort) ----
+   382→    try {
+   383→      const url = URL.createObjectURL(new Blob([CPU_PROBE_CODE], { type: "text/javascript" }));
+   384→      await ctx.audioWorklet.addModule(url);
+   385→      URL.revokeObjectURL(url);
+   386→      this.probe = new AudioWorkletNode(ctx, "cpu-probe");
+   387→      this.nodeCount++;
+   388→      this.probe.port.onmessage = (e) => {
+   389→        const d = e.data as { late: number; total: number };
+   390→        this.xruns = d.late;
+   391→        this.callbackTotal = d.total;
+   392→      };
+   393→      const silent = this.g();
+   394→      silent.gain.value = 0;
+   395→      silent.connect(this.probe);
+   396→      this.probe.connect(ctx.destination);
+   397→    } catch {
+   398→      this.log("warn", "Audio telemetry worklet unavailable — stability meter disabled");
+   399→    }
+   400→
+   401→    this.started = true;
+   402→    this.log(
+   403→      "info",
+   404→      `Audio engine started — ${ctx.sampleRate} Hz, base latency ${((ctx.baseLatency ?? 0) * 1000).toFixed(1)} ms`
+   405→    );
+   406→  }
+   407→
+   408→  stop(): void {
+   409→    if (!this.ctx) return;
+   410→    if (this.recorder?.state === "recording") void this.recorder.stop();
+   411→    void this.ctx.close();
+   412→    this.ctx = null;
+   413→    this.started = false;
+   414→    this.channels.clear();
+   415→    this.buses.clear();
+   416→    this.rack.clear();
+   417→    this.bands = [];
+   418→    this.nodeCount = 0;
+   419→    this.probe = null;
+   420→    this.log("info", "Audio engine stopped");
+   421→  }
+   422→
+   423→  // ---------------------------------------------------------------------------
+   424→  // Buses
+   425→  // ---------------------------------------------------------------------------
+   426→  private createBus(id: string): BusRt {
+   427→    const ctx = this.ctx!;
+   428→    const input = this.g();
+   429→    const preGeq = this.g();
+   430→    const postGeq = this.g();
+   431→    const fader = this.g();
+   432→    const analyser = this.an(1024);
+   433→    const output = this.g();
+   434→    input.connect(preGeq);
+   435→    preGeq.connect(postGeq);
+   436→    postGeq.connect(fader);
+   437→    fader.connect(analyser);
+   438→    fader.connect(output);
+   439→    if (id === "MAIN" && this.masterPreGeq) output.connect(this.masterPreGeq);
+   440→    const rt: BusRt = { id, input, preGeq, postGeq, fader, analyser, output, pcm: new Float32Array(1024) };
+   441→    this.buses.set(id, rt);
+   442→    return rt;
+   443→  }
+   444→
+   445→  getBusInput(id: string): GainNode | null {
+   446→    return this.buses.get(id)?.input ?? null;
+   447→  }
+   448→
+   449→  // ---------------------------------------------------------------------------
+   450→  // Channels
+   451→  // ---------------------------------------------------------------------------
+   452→  addChannel(p: ChannelParams): void {
+   453→    if (!this.ctx || this.channels.has(p.id)) return;
+   454→    const ctx = this.ctx;
+   455→
+   456→    const srcGain = this.g();
+   457→    const trim = this.g();
+   458→    const pol = this.g();
+   459→    const delay = ctx.createDelay(0.5);
+   460→    this.nodeCount++;
+   461→    const hpf = this.bq("highpass");
+   462→    hpf.frequency.value = 5;
+   463→    hpf.Q.value = 0.707;
+   464→    const lpf = this.bq("lowpass");
+   465→    lpf.frequency.value = 21000;
+   466→    lpf.Q.value = 0.707;
+   467→    const preGeq = this.g();
+   468→    const postGeq = this.g();
+   469→    preGeq.connect(postGeq);
+   470→
+   471→    const peq: BiquadFilterNode[] = [];
+   472→    let node: AudioNode = postGeq;
+   473→    for (let i = 0; i < 4; i++) {
+   474→      const b = this.bq("peaking");
+   475→      b.frequency.value = [100, 400, 1600, 6300][i];
+   476→      b.Q.value = 1;
+   477→      b.gain.value = 0;
+   478→      node.connect(b);
+   479→      node = b;
+   480→      peq.push(b);
+   481→    }
+   482→
+   483→    const compIn = this.g();
+   484→    const compWet = this.g();
+   485→    const compDry = this.g();
+   486→    const comp = ctx.createDynamicsCompressor();
+   487→    this.nodeCount++;
+   488→    const makeup = this.g();
+   489→    node.connect(compIn);
+   490→    compIn.connect(compWet);
+   491→    compIn.connect(compDry);
+   492→    compWet.connect(comp);
+   493→    compDry.connect(makeup);
+   494→    comp.connect(makeup);
+   495→
+   496→    const fader = this.g();
+   497→    const panner = ctx.createStereoPanner();
+   498→    this.nodeCount++;
+   499→    const analyser = this.an(512);
+   500→    makeup.connect(fader);
+   501→    fader.connect(panner);
+   502→    fader.connect(analyser);
+   503→    panner.connect(analyser);
+   504→
+   505→    const sends = new Map<string, GainNode>();
+   506→    const mainIn = this.buses.get("MAIN")?.input;
+   507→    if (mainIn) panner.connect(mainIn);
+   508→
+   509→    srcGain.connect(trim);
+   510→    trim.connect(pol);
+   511→    pol.connect(delay);
+   512→    delay.connect(hpf);
+   513→    hpf.connect(lpf);
+   514→    lpf.connect(preGeq);
+   515→
+   516→    const rt: ChannelRt = {
+   517→      id: p.id,
+   518→      source: null,
+   519→      streamNode: null,
+   520→      streamDeviceId: null,
+   521→      srcGain,
+   522→      trim,
+   523→      pol,
+   524→      delay,
+   525→      hpf,
+   526→      lpf,
+   527→      preGeq,
+   528→      postGeq,
+   529→      peq,
+   530→      compIn,
+   531→      compWet,
+   532→      compDry,
+   533→      comp,
+   534→      compOn: false,
+   535→      makeup,
+   536→      fader,
+   537→      panner,
+   538→      analyser,
+   539→      sends,
+   540→      fileBuffer: null,
+   541→      pcm: new Float32Array(512),
+   542→    };
+   543→    this.channels.set(p.id, rt);
+   544→    this.applyChannel(p);
+   545→    this.log("info", `Channel online: ${p.name}`);
+   546→  }
+   547→
+   548→  removeChannel(id: string): void {
+   549→    const rt = this.channels.get(id);
+   550→    if (!rt) return;
+   551→    this.stopSource(id);
+   552→    this.closeLiveInput(id);
+   553→    try {
+   554→      rt.srcGain.disconnect();
+   555→      rt.panner.disconnect();
+   556→      rt.fader.disconnect();
+   557→    } catch {
+   558→      /* noop */
+   559→    }
+   560→    this.channels.delete(id);
+   561→    this.nodeCount = Math.max(0, this.nodeCount - 20);
+   562→    this.log("info", `Channel offline: ${id}`);
+   563→  }
+   564→
+   565→  /** Apply full channel params. Called on every parameter change (diffed). */
+   566→  applyChannel(p: ChannelParams, soloActive = false): void {
+   567→    const rt = this.channels.get(p.id);
+   568→    if (!rt || !this.ctx) return;
+   569→    const t = this.ctx.currentTime;
+   570→    const set = (param: AudioParam, v: number, tc = 0.02) => param.setTargetAtTime(v, t, tc);
+   571→
+   572→    // source assignment — "open" means unassigned: no source node, inactive
+   573→    if (p.source !== "live" && rt.streamNode) this.closeLiveInput(p.id);
+   574→    if (p.source === "open") {
+   575→      this.stopSource(p.id);
+   576→    } else if (!rt.source || rt.source.type !== p.source) {
+   577→      this.startSource(p.id, p.source, p.sineFreq, p.sourceLevel);
+   578→    } else if (p.source === "sine") {
+   579→      const osc = rt.source.node as OscillatorNode;
+   580→      osc.frequency?.setTargetAtTime(p.sineFreq, t, 0.02);
+   581→    }
+   582→    const inactive =
+   583→      p.source === "open" ||
+   584→      (p.source === "file" && !rt.fileBuffer) ||
+   585→      (p.source === "live" && !rt.streamNode);
+   586→    set(rt.srcGain.gain, inactive ? 0 : dbToGain(p.sourceLevel));
+   587→
+   588→    set(rt.trim.gain, dbToGain(p.trim));
+   589→    set(rt.pol.gain, p.polarity ? -1 : 1);
+   590→    set(rt.delay.delayTime, p.delayMs / 1000, 0.05);
+   591→    set(rt.hpf.frequency, p.hpfOn ? p.hpfFreq : 5, 0.03);
+   592→    set(rt.lpf.frequency, p.lpfOn ? p.lpfFreq : 21000, 0.03);
+   593→
+   594→    // PEQ
+   595→    for (let i = 0; i < 4; i++) {
+   596→      const b = rt.peq[i];
+   597→      const st = p.peqBands[i];
+   598→      if (!st) continue;
+   599→      const transparent =
+   600→        !p.peqOn ||
+   601→        !st.on ||
+   602→        ((st.type === "peaking" || st.type === "lowshelf" || st.type === "highshelf") && st.gain === 0);
+   603→      if (transparent) {
+   604→        b.type = "peaking";
+   605→        b.gain.setTargetAtTime(0, t, 0.02);
+   606→      } else {
+   607→        b.type = st.type;
+   608→        b.frequency.setTargetAtTime(clamp(st.freq, 10, 21000), t, 0.02);
+   609→        b.Q.setTargetAtTime(Math.max(0.1, st.q), t, 0.02);
+   610→        b.gain.setTargetAtTime(st.gain, t, 0.02);
+   611→      }
+   612→    }
+   613→
+   614→    // compressor
+   615→    const c = p.comp;
+   616→    rt.compOn = p.compOn;
+   617→    rt.comp.threshold.setTargetAtTime(c.threshold, t, 0.02);
+   618→    rt.comp.ratio.setTargetAtTime(c.ratio, t, 0.02);
+   619→    rt.comp.attack.setTargetAtTime(c.attack, t, 0.02);
+   620→    rt.comp.release.setTargetAtTime(c.release, t, 0.02);
+   621→    rt.comp.knee.setTargetAtTime(c.knee, t, 0.02);
+   622→    set(rt.compWet.gain, p.compOn ? 1 : 0, 0.01);
+   623→    set(rt.compDry.gain, p.compOn ? 0 : 1, 0.01);
+   624→    set(rt.makeup.gain, dbToGain(p.compOn ? c.makeup : 0));
+   625→
+   626→    // fader + solo-in-place
+   627→    const muted = p.mute || (soloActive && !p.solo);
+   628→    const faderDb = muted ? -Infinity : p.fader;
+   629→    set(rt.fader.gain, faderDb <= -59.5 ? 0 : dbToGain(faderDb), 0.015);
+   630→
+   631→    set(rt.panner.pan, clamp(p.pan, -1, 1), 0.02);
+   632→
+   633→    // AUX sends (post-fader) — create any missing send paths on demand
+   634→    this.ensureSends(p, Object.keys(p.sends));
+   635→    for (const [busId, level] of Object.entries(p.sends)) {
+   636→      if (busId === "MAIN") continue;
+   637→      const send = rt.sends.get(busId);
+   638→      if (send) set(send.gain, dbToGain(level));
+   639→    }
+   640→
+   641→    // GEQ instance assignment
+   642→    this.rewireChannelGeq(rt, p.geqInstanceId);
+   643→  }
+   644→
+   645→  ensureSends(p: ChannelParams, busIds: string[]): void {
+   646→    const rt = this.channels.get(p.id);
+   647→    if (!rt || !this.ctx) return;
+   648→    for (const busId of busIds) {
+   649→      if (busId === "MAIN" || rt.sends.has(busId)) continue;
+   650→      const send = this.g();
+   651→      rt.fader.connect(send);
+   652→      const bus = this.buses.get(busId);
+   653→      if (bus) send.connect(bus.input);
+   654→      rt.sends.set(busId, send);
+   655→      send.gain.value = dbToGain(p.sends[busId] ?? -60);
+   656→    }
+   657→  }
+   658→
+   659→  private rewireChannelGeq(rt: ChannelRt, instanceId: string | null): void {
+   660→    const cur = (rt.preGeq as unknown as { __geq?: string }).__geq ?? null;
+   661→    if (cur === instanceId) return;
+   662→    try {
+   663→      rt.preGeq.disconnect();
+   664→      if (cur) {
+   665→        const inst = this.rack.get(cur);
+   666→        if (inst) {
+   667→          try {
+   668→            inst.output.disconnect(rt.postGeq);
+   669→          } catch {
+   670→            /* noop */
+   671→          }
+   672→        }
+   673→      }
+   674→    } catch {
+   675→      /* noop */
+   676→    }
+   677→    (rt.preGeq as unknown as { __geq?: string }).__geq = instanceId ?? undefined;
+   678→    if (instanceId && this.rack.has(instanceId)) {
+   679→      const inst = this.rack.get(instanceId)!;
+   680→      rt.preGeq.connect(inst.input);
+   681→      inst.output.connect(rt.postGeq);
+   682→    } else {
+   683→      rt.preGeq.connect(rt.postGeq);
+   684→    }
+   685→  }
+   686→
+   687→  // ---------------------------------------------------------------------------
+   688→  // Sources
+   689→  // ---------------------------------------------------------------------------
+   690→  startSource(id: string, type: SourceType, sineFreq = 1000, levelDb = -12): void {
+   691→    const rt = this.channels.get(id);
+   692→    if (!rt || !this.ctx) return;
+   693→    this.stopSource(id);
+   694→    const ctx = this.ctx;
+   695→    let node: AudioNode;
+   696→    let stop: () => void = () => {};
+   697→
+   698→    const bufferSource = (buf: AudioBuffer) => {
+   699→      const src = ctx.createBufferSource();
+   700→      src.buffer = buf;
+   701→      src.loop = true;
+   702→      src.start();
+   703→      return {
+   704→        node: src as AudioNode,
+   705→        stop: () => {
+   706→          try {
+   707→            src.stop();
+   708→            src.disconnect();
+   709→          } catch {
+   710→            /* noop */
+   711→          }
+   712→        },
+   713→      };
+   714→    };
+   715→
+   716→    if (type === "live") {
+   717→      if (rt.streamNode) {
+   718→        // persistent hardware tap — reused, never duplicated
+   719→        node = rt.streamNode;
+   720→        stop = () => {};
+   721→      } else {
+   722→        const g = this.g();
+   723→        g.gain.value = 0;
+   724→        node = g;
+   725→        stop = () => {
+   726→          try {
+   727→            g.disconnect();
+   728→          } catch {
+   729→            /* noop */
+   730→          }
+   731→        };
+   732→      }
+   733→    } else if (type === "pink" && this.pinkBuf) {
+   734→      const s = bufferSource(this.pinkBuf);
+   735→      node = s.node;
+   736→      stop = s.stop;
+   737→    } else if (type === "white" && this.whiteBuf) {
+   738→      const s = bufferSource(this.whiteBuf);
+   739→      node = s.node;
+   740→      stop = s.stop;
+   741→    } else if (type === "sweep" && this.sweepBuf) {
+   742→      const s = bufferSource(this.sweepBuf);
+   743→      node = s.node;
+   744→      stop = s.stop;
+   745→    } else if (type === "sine") {
+   746→      const osc = ctx.createOscillator();
+   747→      osc.type = "sine";
+   748→      osc.frequency.value = sineFreq;
+   749→      osc.start();
+   750→      node = osc;
+   751→      stop = () => {
+   752→        try {
+   753→          osc.stop();
+   754→          osc.disconnect();
+   755→        } catch {
+   756→          /* noop */
+   757→        }
+   758→      };
+   759→    } else if (type === "file" && rt.fileBuffer) {
+   760→      const s = bufferSource(rt.fileBuffer);
+   761→      node = s.node;
+   762→      stop = s.stop;
+   763→    } else {
+   764→      const g = this.g();
+   765→      g.gain.value = 0;
+   766→      node = g;
+   767→      stop = () => {
+   768→        try {
+   769→          g.disconnect();
+   770→        } catch {
+   771→          /* noop */
+   772→        }
+   773→      };
+   774→    }
+   775→    node.connect(rt.srcGain);
+   776→    rt.srcGain.gain.value = dbToGain(
+   777→      type === "open" || (type === "file" && !rt.fileBuffer) || (type === "live" && !rt.streamNode)
+   778→        ? -Infinity
+   779→        : levelDb
+   780→    );
+   781→    rt.source = { node, type, stop };
+   782→  }
+   783→
+   784→  stopSource(id: string): void {
+   785→    const rt = this.channels.get(id);
+   786→    if (!rt || !rt.source) return;
+   787→    if (rt.source.type === "live") {
+   788→      // persistent hardware tap — torn down only via closeLiveInput
+   789→      rt.source = null;
+   790→      return;
+   791→    }
+   792→    rt.source.stop();
+   793→    try {
+   794→      rt.source.node.disconnect();
+   795→    } catch {
+   796→      /* noop */
+   797→    }
+   798→    rt.source = null;
+   799→  }
+   800→
+   801→  // -------------------------------------------------------------------------
+   802→  // Live hardware inputs (getUserMedia) — assignment & permission handling
+   803→  // -------------------------------------------------------------------------
+   804→
+   805→  /** Request microphone permission so enumerateDevices() can reveal labels. */
+   806→  async ensureInputPermission(): Promise<boolean> {
+   807→    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return false;
+   808→    try {
+   809→      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+   810→      s.getTracks().forEach((t) => t.stop());
+   811→      return true;
+   812→    } catch {
+   813→      return false;
+   814→    }
+   815→  }
+   816→
+   817→  /** Enumerate real audio input devices. Labels need a prior permission grant. */
+   818→  async enumerateInputDevices(): Promise<InputDeviceInfo[]> {
+   819→    if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) return [];
+   820→    try {
+   821→      const list = await navigator.mediaDevices.enumerateDevices();
+   822→      const inputs = list.filter((d) => d.kind === "audioinput" && d.deviceId);
+   823→      return inputs.map((d, i) => ({
+   824→        deviceId: d.deviceId,
+   825→        label: d.label || `INPUT ${i + 1}`,
+   826→        default: d.deviceId === "default" || inputs.length === 1,
+   827→      }));
+   828→    } catch {
+   829→      return [];
+   830→    }
+   831→  }
+   832→
+   833→  /** Bind a hardware input to a channel (opens a shared capture stream). */
+   834→  async assignLiveInput(channelId: string, deviceId: string): Promise<boolean> {
+   835→    const rt = this.channels.get(channelId);
+   836→    if (!rt || !this.ctx || typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return false;
+   837→    if (rt.streamDeviceId === deviceId && rt.streamNode) return true;
+   838→    try {
+   839→      let stream = this.inputStreams.get(deviceId);
+   840→      if (!stream || stream.getTracks().every((t) => t.readyState === "ended")) {
+   841→        stream = await navigator.mediaDevices.getUserMedia({
+   842→          audio: {
+   843→            deviceId: { exact: deviceId },
+   844→            echoCancellation: false,
+   845→            noiseSuppression: false,
+   846→            autoGainControl: false,
+   847→          },
+   848→        });
+   849→        this.inputStreams.set(deviceId, stream);
+   850→        this.log("info", `Capture stream opened: ${deviceId}`);
+   851→      }
+   852→      this.closeLiveInput(channelId);
+   853→      const node = this.ctx.createMediaStreamSource(stream);
+   854→      node.connect(rt.srcGain);
+   855→      rt.streamNode = node;
+   856→      rt.streamDeviceId = deviceId;
+   857→      this.nodeCount++;
+   858→      return true;
+   859→    } catch (e) {
+   860→      this.log("error", `Failed to open live input: ${String(e)}`);
+   861→      return false;
+   862→    }
+   863→  }
+   864→
+   865→  /** Release the hardware tap on a channel (the capture stream stays cached). */
+   866→  closeLiveInput(channelId: string): void {
+   867→    const rt = this.channels.get(channelId);
+   868→    if (!rt || !rt.streamNode) return;
+   869→    try {
+   870→      rt.streamNode.disconnect();
+   871→    } catch {
+   872→      /* noop */
+   873→    }
+   874→    rt.streamNode = null;
+   875→    rt.streamDeviceId = null;
+   876→  }
+   877→
+   878→  /** Reconcile every channel's live-input binding with the config snapshot. */
+   879→  async syncLiveInputs(channels: ChannelParams[]): Promise<void> {
+   880→    if (!this.ctx) return;
+   881→    for (const c of channels) {
+   882→      const rt = this.channels.get(c.id);
+   883→      if (!rt) continue;
+   884→      if (c.source === "live" && c.inputDeviceId && rt.streamDeviceId !== c.inputDeviceId) {
+   885→        const ok = await this.assignLiveInput(c.id, c.inputDeviceId);
+   886→        if (ok) this.applyChannel(c, channels.some((x) => x.solo));
+   887→      } else if (c.source !== "live" && rt.streamNode) {
+   888→        this.closeLiveInput(c.id);
+   889→      }
+   890→    }
+   891→  }
+   892→
+   893→  async loadChannelFile(id: string, file: File): Promise<boolean> {
+   894→    const rt = this.channels.get(id);
+   895→    if (!rt || !this.ctx) return false;
+   896→    try {
+   897→      const buf = await this.ctx.decodeAudioData(await file.arrayBuffer());
+   898→      rt.fileBuffer = buf;
+   899→      this.log("info", `Audio file loaded on ${id}: ${file.name} (${buf.duration.toFixed(1)}s, ${buf.numberOfChannels}ch)`);
+   900→      return true;
+   901→    } catch {
+   902→      this.log("error", `Failed to decode audio file on ${id}: ${file.name}`);
+   903→      return false;
+   904→    }
+   905→  }
+   906→
+   907→  // ---------------------------------------------------------------------------
+   908→  // EQ Rack (31-band instances — reproducible across multiple paths)
+   909→  // ---------------------------------------------------------------------------
+   910→  addGeqInstance(id: string): GeqRuntime | null {
+   911→    if (!this.ctx) return null;
+   912→    if (this.rack.has(id)) return this.rack.get(id)!;
+   913→    const rt = createGeqRuntime(this.ctx, id);
+   914→    this.nodeCount += 34;
+   915→    this.rack.set(id, rt);
+   916→    return rt;
+   917→  }
+   918→
+   919→  removeGeqInstance(id: string): void {
+   920→    const rt = this.rack.get(id);
+   921→    if (!rt) return;
+   922→    try {
+   923→      rt.input.disconnect();
+   924→      rt.bypassGain.disconnect();
+   925→      rt.output.disconnect();
+   926→    } catch {
+   927→      /* noop */
+   928→    }
+   929→    this.rack.delete(id);
+   930→    this.nodeCount = Math.max(0, this.nodeCount - 34);
+   931→  }
+   932→
+   933→  applyGeq(id: string, bands: number[], bypass: boolean): void {
+   934→    const rt = this.rack.get(id);
+   935→    if (!rt || !this.ctx) return;
+   936→    applyGeqBands(rt, bands, this.ctx.currentTime);
+   937→    setGeqBypass(rt, bypass, this.ctx.currentTime);
+   938→  }
+   939→
+   940→  // ---------------------------------------------------------------------------
+   941→  // Buses
+   942→  // ---------------------------------------------------------------------------
+   943→  applyBus(p: BusParams): void {
+   944→    const rt = this.buses.get(p.id);
+   945→    if (!rt || !this.ctx) return;
+   946→    const t = this.ctx.currentTime;
+   947→    rt.fader.gain.setTargetAtTime(p.mute ? 0 : dbToGain(p.fader), t, 0.02);
+   948→    // bus GEQ assignment (AUX buses)
+   949→    this.rewireBusGeq(rt, p.geqInstanceId);
+   950→  }
+   951→
+   952→  private rewireBusGeq(rt: BusRt, instanceId: string | null): void {
+   953→    const cur = (rt.preGeq as unknown as { __geq?: string }).__geq ?? null;
+   954→    if (cur === instanceId) return;
+   955→    try {
+   956→      rt.preGeq.disconnect();
+   957→      if (cur) {
+   958→        const inst = this.rack.get(cur);
+   959→        if (inst) {
+   960→          try {
+   961→            inst.output.disconnect(rt.postGeq);
+   962→          } catch {
+   963→            /* noop */
+   964→          }
+   965→        }
+   966→      }
+   967→    } catch {
+   968→      /* noop */
+   969→    }
+   970→    (rt.preGeq as unknown as { __geq?: string }).__geq = instanceId ?? undefined;
+   971→    if (instanceId && this.rack.has(instanceId)) {
+   972→      const inst = this.rack.get(instanceId)!;
+   973→      rt.preGeq.connect(inst.input);
+   974→      inst.output.connect(rt.postGeq);
+   975→    } else {
+   976→      rt.preGeq.connect(rt.postGeq);
+   977→    }
+   978→  }
+   979→
+   980→  // ---------------------------------------------------------------------------
+   981→  // Master / limiter / monitor
+   982→  // ---------------------------------------------------------------------------
+   983→  applyMaster(p: MasterParams): void {
+   984→    if (!this.ctx) return;
+   985→    const t = this.ctx.currentTime;
+   986→    if (this.limiter) {
+   987→      this.limiter.threshold.setTargetAtTime(p.limiterCeiling - 2, t, 0.02);
+   988→      this.limiter.ratio.setTargetAtTime(20, t, 0.02);
+   989→      this.limiter.attack.setTargetAtTime(0.002, t, 0.02);
+   990→      this.limiter.release.setTargetAtTime(0.12, t, 0.02);
+   991→    }
+   992→    this.limiterWet?.gain.setTargetAtTime(p.limiterOn ? 1 : 0, t, 0.01);
+   993→    this.limiterDry?.gain.setTargetAtTime(p.limiterOn ? 0 : 1, t, 0.01);
+   994→    this.mainOut?.gain.setTargetAtTime(dbToGain(p.outGain), t, 0.02);
+   995→    this.rewireMasterGeq(p.masterGeqId);
+   996→    this.setMonitorSource(p.monitorSource);
+   997→  }
+   998→
+   999→  private rewireMasterGeq(instanceId: string): void {
+  1000→    if (!this.masterPreGeq || !this.masterPostGeq) return;
+  1001→    const cur = (this.masterPreGeq as unknown as { __geq?: string }).__geq ?? null;
+  1002→    if (cur === instanceId) return;
+  1003→    try {
+  1004→      this.masterPreGeq.disconnect();
+  1005→      if (cur) {
+  1006→        const inst = this.rack.get(cur);
+  1007→        if (inst) {
+  1008→          try {
+  1009→            inst.output.disconnect(this.masterPostGeq);
+  1010→          } catch {
+  1011→            /* noop */
+  1012→          }
+  1013→        }
+  1014→      }
+  1015→    } catch {
+  1016→      /* noop */
+  1017→    }
+  1018→    (this.masterPreGeq as unknown as { __geq?: string }).__geq = instanceId ?? undefined;
+  1019→    if (instanceId && this.rack.has(instanceId)) {
+  1020→      const inst = this.rack.get(instanceId)!;
+  1021→      this.masterPreGeq.connect(inst.input);
+  1022→      inst.output.connect(this.masterPostGeq);
+  1023→    } else {
+  1024→      this.masterPreGeq.connect(this.masterPostGeq);
+  1025→    }
+  1026→  }
+  1027→
+  1028→  setMonitorSource(sourceId: string, force = false): void {
+  1029→    if (!this.ctx) return;
+  1030→    if (!force && this.monitorSelectId === sourceId && this.monitorSelectNode) return;
+  1031→    const node = this.resolveMonitorNode(sourceId);
+  1032→    if (!node) return;
+  1033→    if (this.monitorSelectNode && this.monitorGain) {
+  1034→      try {
+  1035→        this.monitorSelectNode.disconnect(this.monitorGain);
+  1036→      } catch {
+  1037→        /* noop */
+  1038→      }
+  1039→    }
+  1040→    if (this.monitorGain) node.connect(this.monitorGain);
+  1041→    this.monitorSelectId = sourceId;
+  1042→    this.monitorSelectNode = node;
+  1043→  }
+  1044→
+  1045→  private resolveMonitorNode(sourceId: string): AudioNode | null {
+  1046→    if (sourceId.startsWith("BAND:")) {
+  1047→      const idx = parseInt(sourceId.slice(5), 10);
+  1048→      return this.bands[idx]?.output ?? null;
+  1049→    }
+  1050→    if (sourceId === "MAIN") return this.mainOut;
+  1051→    return this.buses.get(sourceId)?.output ?? null;
+  1052→  }
+  1053→
+  1054→  /** Monitor patch points — derived from the live runtime bus list. */
+  1055→  getMonitorSources(): Array<{ id: string; label: string }> {
+  1056→    const list: Array<{ id: string; label: string }> = [];
+  1057→    for (const id of this.buses.keys()) {
+  1058→      list.push({
+  1059→        id,
+  1060→        label: id === "MAIN" ? "MAIN MIX (full-range)" : id.replace(/^(AUX)(\d+)$/i, "$1 $2").toUpperCase(),
+  1061→      });
+  1062→    }
+  1063→    this.bands.forEach((_b, i) => {
+  1064→      list.push({ id: `BAND:${i}`, label: `CROSSOVER BAND ${i + 1}` });
+  1065→    });
+  1066→    return list;
+  1067→  }
+  1068→
+  1069→  // ---------------------------------------------------------------------------
+  1070→  // Crossover (post-limiter split into band chains)
+  1071→  // ---------------------------------------------------------------------------
+  1072→  rebuildCrossover(x: CrossoverParams): void {
+  1073→    if (!this.ctx || !this.xoverFeed) return;
+  1074→    const ctx = this.ctx;
+  1075→    for (const b of this.bands) {
+  1076→      try {
+  1077→        this.xoverFeed.disconnect(b.input);
+  1078→        b.input.disconnect();
+  1079→        b.output.disconnect();
+  1080→        for (const f of b.filters) f.disconnect();
+  1081→      } catch {
+  1082→        /* noop */
+  1083→      }
+  1084→    }
+  1085→    this.bands = [];
+  1086→    if (!x.enabled) return;
+  1087→
+  1088→    for (let i = 0; i < x.ways; i++) {
+  1089→      const input = this.g();
+  1090→      const filters: BiquadFilterNode[] = [];
+  1091→      let node: AudioNode = input;
+  1092→      const loEdge = i > 0 ? x.points[i - 1] : null;
+  1093→      const hiEdge = i < x.ways - 1 ? x.points[i] : null;
+  1094→      if (loEdge != null) {
+  1095→        for (const s of crossoverSpecs("hp", loEdge, x.slope, ctx.sampleRate)) {
+  1096→          const f = this.bq("highpass");
+  1097→          f.frequency.value = s.freq;
+  1098→          f.Q.value = s.q;
+  1099→          node.connect(f);
+  1100→          node = f;
+  1101→          filters.push(f);
+  1102→        }
+  1103→      }
+  1104→      if (hiEdge != null) {
+  1105→        for (const s of crossoverSpecs("lp", hiEdge, x.slope, ctx.sampleRate)) {
+  1106→          const f = this.bq("lowpass");
+  1107→          f.frequency.value = s.freq;
+  1108→          f.Q.value = s.q;
+  1109→          node.connect(f);
+  1110→          node = f;
+  1111→          filters.push(f);
+  1112→        }
+  1113→      }
+  1114→      const gain = this.g();
+  1115→      const pol = this.g();
+  1116→      const delay = ctx.createDelay(0.5);
+  1117→      this.nodeCount++;
+  1118→      const analyser = this.an(1024);
+  1119→      const output = this.g();
+  1120→      node.connect(gain);
+  1121→      gain.connect(pol);
+  1122→      pol.connect(delay);
+  1123→      delay.connect(analyser);
+  1124→      delay.connect(output);
+  1125→
+  1126→      gain.gain.value = dbToGain(x.bandGains[i] ?? 0);
+  1127→      pol.gain.value = x.bandPolarity[i] ? -1 : 1;
+  1128→      delay.delayTime.value = (x.bandDelays[i] ?? 0) / 1000;
+  1129→
+  1130→      this.xoverFeed.connect(input);
+  1131→      this.bands.push({ input, filters, gain, pol, delay, analyser, output, pcm: new Float32Array(1024) });
+  1132→    }
+  1133→  }
+  1134→
+  1135→  applyCrossoverParams(x: CrossoverParams): void {
+  1136→    const t = this.ctx?.currentTime ?? 0;
+  1137→    for (let i = 0; i < this.bands.length; i++) {
+  1138→      const b = this.bands[i];
+  1139→      b.gain.gain.setTargetAtTime(dbToGain(x.bandGains[i] ?? 0), t, 0.02);
+  1140→      b.pol.gain.setTargetAtTime(x.bandPolarity[i] ? -1 : 1, t, 0.02);
+  1141→      b.delay.delayTime.setTargetAtTime((x.bandDelays[i] ?? 0) / 1000, t, 0.05);
+  1142→    }
+  1143→  }
+  1144→
+  1145→  // ---------------------------------------------------------------------------
+  1146→  // Full build from state snapshot
+  1147→  // ---------------------------------------------------------------------------
+  1148→  buildFromSnapshot(s: EngineSnapshot): void {
+  1149→    if (!this.ctx) return;
+  1150→    // buses are structural — create any the runtime does not have yet
+  1151→    for (const b of s.buses) if (!this.buses.has(b.id)) this.createBus(b.id);
+  1152→    const wantedGeq = new Set(s.geqInstances.map((g) => g.id));
+  1153→    for (const id of [...this.rack.keys()]) if (!wantedGeq.has(id)) this.removeGeqInstance(id);
+  1154→    for (const g of s.geqInstances) {
+  1155→      this.addGeqInstance(g.id);
+  1156→      this.applyGeq(g.id, g.bands, g.bypass);
+  1157→    }
+  1158→    const chIds = new Set(s.channels.map((c) => c.id));
+  1159→    for (const id of [...this.channels.keys()]) if (!chIds.has(id)) this.removeChannel(id);
+  1160→    const soloActive = s.channels.some((c) => c.solo);
+  1161→    for (const c of s.channels) {
+  1162→      if (!this.channels.has(c.id)) this.addChannel(c);
+  1163→      this.ensureSends(c, Object.keys(c.sends));
+  1164→      this.applyChannel(c, soloActive);
+  1165→    }
+  1166→    for (const b of s.buses) this.applyBus(b);
+  1167→    this.rebuildCrossover(s.crossover);
+  1168→    this.applyMaster(s.master);
+  1169→  }
+  1170→
+  1171→  recomputeSolo(channels: ChannelParams[]): void {
+  1172→    const soloActive = channels.some((c) => c.solo);
+  1173→    for (const c of channels) this.applyChannel(c, soloActive);
+  1174→  }
+  1175→
+  1176→  // ---------------------------------------------------------------------------
+  1177→  // Metering (polled by UI meters, no React state churn)
+  1178→  // ---------------------------------------------------------------------------
+  1179→  getChannelLevel(id: string): LevelSample {
+  1180→    const rt = this.channels.get(id);
+  1181→    if (!rt) return { peak: 0, rms: 0 };
+  1182→    rt.analyser.getFloatTimeDomainData(rt.pcm);
+  1183→    return analysePcmBlock(rt.pcm);
+  1184→  }
+  1185→
+  1186→  getChannelGr(id: string): number {
+  1187→    const rt = this.channels.get(id);
+  1188→    if (!rt || !rt.compOn) return 0;
+  1189→    return rt.comp.reduction;
+  1190→  }
+  1191→
+  1192→  getBusLevel(id: string): LevelSample {
+  1193→    const rt = this.buses.get(id);
+  1194→    if (!rt) return { peak: 0, rms: 0 };
+  1195→    rt.analyser.getFloatTimeDomainData(rt.pcm);
+  1196→    return analysePcmBlock(rt.pcm);
+  1197→  }
+  1198→
+  1199→  getBandLevel(i: number): LevelSample {
+  1200→    const b = this.bands[i];
+  1201→    if (!b) return { peak: 0, rms: 0 };
+  1202→    b.analyser.getFloatTimeDomainData(b.pcm);
+  1203→    return analysePcmBlock(b.pcm);
+  1204→  }
+  1205→
+  1206→  getMasterLevel(): LevelSample {
+  1207→    if (!this.masterAnalyser) return { peak: 0, rms: 0 };
+  1208→    this.masterAnalyser.getFloatTimeDomainData(this.masterPcm);
+  1209→    return analysePcmBlock(this.masterPcm);
+  1210→  }
+  1211→
+  1212→  /** true left-channel output level (post main-out) */
+  1213→  getMasterLevelL(): LevelSample {
+  1214→    if (!this.masterAnalyserL) return { peak: 0, rms: 0 };
+  1215→    this.masterAnalyserL.getFloatTimeDomainData(this.masterPcmL);
+  1216→    return analysePcmBlock(this.masterPcmL);
+  1217→  }
+  1218→
+  1219→  /** true right-channel output level (post main-out) */
+  1220→  getMasterLevelR(): LevelSample {
+  1221→    if (!this.masterAnalyserR) return { peak: 0, rms: 0 };
+  1222→    this.masterAnalyserR.getFloatTimeDomainData(this.masterPcmR);
+  1223→    return analysePcmBlock(this.masterPcmR);
+  1224→  }
+  1225→
+  1226→  /** Live FFT spectrum (0..255 bytes). post=false taps pre-master-GEQ. */
+  1227→  getSpectrum(post = true): Uint8Array | null {
+  1228→    const a = post ? this.masterAnalyser : this.preEqAnalyser;
+  1229→    if (!a) return null;
+  1230→    const out = new Uint8Array(a.frequencyBinCount);
+  1231→    a.getByteFrequencyData(out);
+  1232→    return out;
+  1233→  }
+  1234→
+  1235→  getSpectrumBinHz(post = true): number {
+  1236→    const a = post ? this.masterAnalyser : this.preEqAnalyser;
+  1237→    if (!a || !this.ctx) return 1;
+  1238→    return this.ctx.sampleRate / a.fftSize;
+  1239→  }
+  1240→
+  1241→  getStats(): EngineStats {
+  1242→    const ctx = this.ctx;
+  1243→    return {
+  1244→      sampleRate: ctx?.sampleRate ?? 0,
+  1245→      baseLatencyMs: ctx ? (ctx.baseLatency ?? 0) * 1000 : null,
+  1246→      outputLatencyMs: ctx ? (ctx.outputLatency ?? 0) * 1000 : null,
+  1247→      state: ctx?.state ?? "closed",
+  1248→      nodeCount: this.nodeCount,
+  1249→      xruns: this.xruns,
+  1250→      callbackTotal: this.callbackTotal,
+  1251→      stabilityPct: this.callbackTotal > 200 ? (1 - this.xruns / this.callbackTotal) * 100 : null,
+  1252→    };
+  1253→  }
+  1254→
+  1255→  // ---------------------------------------------------------------------------
+  1256→  // Recording (main output → webm download)
+  1257→  // ---------------------------------------------------------------------------
+  1258→  startRecording(): boolean {
+  1259→    if (!this.recDest || !this.ctx) return false;
+  1260→    if (typeof MediaRecorder === "undefined") return false;
+  1261→    try {
+  1262→      this.recChunks = [];
+  1263→      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+  1264→        ? "audio/webm;codecs=opus"
+  1265→        : "audio/webm";
+  1266→      this.recorder = new MediaRecorder(this.recDest.stream, { mimeType: mime });
+  1267→      this.recorder.ondataavailable = (e) => {
+  1268→        if (e.data.size > 0) this.recChunks.push(e.data);
+  1269→      };
+  1270→      this.recorder.start(500);
+  1271→      this.log("info", "Master-bus recording started");
+  1272→      return true;
+  1273→    } catch {
+  1274→      this.log("error", "Recording not supported in this browser");
+  1275→      return false;
+  1276→    }
+  1277→  }
+  1278→
+  1279→  stopRecording(): Promise<Blob | null> {
+  1280→    return new Promise((resolve) => {
+  1281→      if (!this.recorder || this.recorder.state !== "recording") return resolve(null);
+  1282→      this.recorder.onstop = () => {
+  1283→        const blob = new Blob(this.recChunks, { type: "audio/webm" });
+  1284→        this.log("info", `Recording finished (${(blob.size / 1024).toFixed(0)} kB)`);
+  1285→        resolve(blob);
+  1286→      };
+  1287→      this.recorder.stop();
+  1288→    });
+  1289→  }
+  1290→
+  1291→  get isRecording(): boolean {
+  1292→    return this.recorder?.state === "recording";
+  1293→  }
+  1294→
+  1295→  channelCount(): number {
+  1296→    return this.channels.size;
+  1297→  }
+  1298→  rackCount(): number {
+  1299→    return this.rack.size;
+  1300→  }
+  1301→}
+  1302→
+  1303→// ---------------------------------------------------------------------------
+  1304→// Singleton
+  1305→// ---------------------------------------------------------------------------
+  1306→let _engine: AudioEngine | null = null;
+  1307→export function getEngine(): AudioEngine {
+  1308→  if (!_engine) _engine = new AudioEngine();
+  1309→  return _engine;
+  1310→}
+  1311→

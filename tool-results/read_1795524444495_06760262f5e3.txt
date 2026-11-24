@@ -1,0 +1,1067 @@
+     1→import React, { useEffect, useRef, useState } from 'react';
+     2→import {
+     3→  Radio,
+     4→  AlertTriangle,
+     5→  CheckCircle2,
+     6→  RefreshCw,
+     7→  Settings2,
+     8→  Key,
+     9→  Eye,
+    10→  EyeOff,
+    11→  X,
+    12→  Info,
+    13→  Tv,
+    14→  Lock,
+    15→  Circle,
+    16→  Volume2,
+    17→  VolumeX,
+    18→  ArrowRightLeft,
+    19→} from 'lucide-react';
+    20→import { liveAudioEngine } from '../audio/liveAudioEngine.ts';
+    21→import type {
+    22→  BroadcastDspConfig,
+    23→  HardwareDevice,
+    24→  ObsStatus,
+    25→  SignalTelemetry,
+    26→} from '../types/audio.ts';
+    27→import {
+    28→  ArcGauge,
+    29→  ConsolePushButton,
+    30→  RotaryKnob,
+    31→  SegmentedLedMeter,
+    32→} from './StudioControls.tsx';
+    33→import { obsWsService, type ObsConnectionState } from '../services/obsWebSocket.ts';
+    34→
+    35→interface LivestreamObsModuleProps {
+    36→  broadcastDsp: BroadcastDspConfig;
+    37→  onUpdateBroadcastDsp: (patch: Partial<BroadcastDspConfig>) => void;
+    38→  obsStatus: ObsStatus;
+    39→  onUpdateObs: (patch: Partial<ObsStatus>) => void;
+    40→  telemetry: SignalTelemetry;
+    41→  device: HardwareDevice;
+    42→  processedOutputActive: boolean;
+    43→  onEnableProcessedOutput: () => void;
+    44→}
+    45→
+    46→export const LivestreamObsModule: React.FC<LivestreamObsModuleProps> = ({
+    47→  broadcastDsp,
+    48→  onUpdateBroadcastDsp,
+    49→  obsStatus,
+    50→  onUpdateObs,
+    51→  telemetry,
+    52→  device,
+    53→  processedOutputActive,
+    54→  onEnableProcessedOutput,
+    55→}) => {
+    56→  const [obsState, setObsState] = useState<ObsConnectionState>(() => obsWsService.getState());
+    57→  const [speechStemDb, setSpeechStemDb] = useState<number>(0);
+    58→  const [bandStemDb, setBandStemDb] = useState<number>(-2.5);
+    59→  const [roomAmbiencePct, setRoomAmbiencePct] = useState<number>(18);
+    60→  const [fastRoomDb, setFastRoomDb] = useState<number>(-96);
+    61→  const [fastRoomPeakDb, setFastRoomPeakDb] = useState<number>(-96);
+    62→  const [fastStreamDb, setFastStreamDb] = useState<number>(-96);
+    63→  const [fastStreamPeakDb, setFastStreamPeakDb] = useState<number>(-96);
+    64→  const [designatedObsInput, setDesignatedObsInput] = useState<string>('');
+    65→  const [exclusiveAudioLock, setExclusiveAudioLock] = useState<boolean>(false);
+    66→  const lastAutoMutedRef = useRef<Map<string, boolean>>(new Map());
+    67→  const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    68→  const waveformHistoryRef = useRef<number[]>(new Array(96).fill(0.02));
+    69→
+    70→  // Settings & Banner Controls
+    71→  const [showSettings, setShowSettings] = useState(false);
+    72→  const [wsUrl, setWsUrl] = useState(() => obsWsService.getConfig().url);
+    73→  const [wsPassword, setWsPassword] = useState(() => obsWsService.getConfig().password);
+    74→  const [showPassword, setShowPassword] = useState(false);
+    75→  const [dismissedStereoNote, setDismissedStereoNote] = useState<boolean>(() => {
+    76→    try {
+    77→      return window.localStorage.getItem('church_audio_stereo_note_dismissed') === 'true';
+    78→    } catch {
+    79→      return false;
+    80→    }
+    81→  });
+    82→  const [dismissedOfflineWarning, setDismissedOfflineWarning] = useState(false);
+    83→
+    84→  const onUpdateObsRef = useRef(onUpdateObs);
+    85→  onUpdateObsRef.current = onUpdateObs;
+    86→  const lastObsPersistSigRef = useRef<string>('');
+    87→  const processedAudioSource = obsState.audioInputs.find(
+    88→    (input) => input.inputName.trim().toLocaleLowerCase() === 'hkm processed audio'
+    89→  );
+    90→
+    91→  // Subscribe to live OBS WebSocket service.
+    92→  //
+    93→  // Volatile telemetry (bitrate, dropped frames, CPU %, timecode) updates
+    94→  // roughly every 1.8s while OBS is connected and is kept ONLY in local
+    95→  // component state. The session-level obsStatus (which feeds the debounced
+    96→  // /api/state/sync persistence loop) is updated only when a persistable
+    97→  // field actually changes — otherwise a 24/7-connected OBS causes a full
+    98→  // ~250KB state PUT + JSON store rewrite every ~2 seconds around the clock.
+    99→  useEffect(() => {
+   100→    const unsub = obsWsService.subscribe((next) => {
+   101→      setObsState(next);
+   102→      const persistSig = [
+   103→        next.connected,
+   104→        next.telemetry.streaming,
+   105→        next.telemetry.recording,
+   106→        next.activeScene,
+   107→        next.scenes.length,
+   108→        wsUrl,
+   109→      ].join('|');
+   110→      if (persistSig !== lastObsPersistSigRef.current) {
+   111→        lastObsPersistSigRef.current = persistSig;
+   112→        onUpdateObsRef.current({
+   113→          connected: next.connected,
+   114→          streaming: next.telemetry.streaming,
+   115→          recording: next.telemetry.recording,
+   116→          activeScene: next.activeScene,
+   117→          scenes: next.scenes,
+   118→          websocketUrl: wsUrl,
+   119→        });
+   120→      }
+   121→    });
+   122→    return unsub;
+   123→  }, [wsUrl]);
+   124→
+   125→  // 60fps fast VU meters + live broadcast waveform scope
+   126→  useEffect(() => {
+   127→    if (!telemetry.isRunning) {
+   128→      setFastRoomDb(-96);
+   129→      setFastRoomPeakDb(-96);
+   130→      setFastStreamDb(-96);
+   131→      setFastStreamPeakDb(-96);
+   132→      return;
+   133→    }
+   134→
+   135→    let timerId: number | null = null;
+   136→    let cancelled = false;
+   137→    const renderScope = () => {
+   138→      timerId = null;
+   139→      if (document.hidden) return;
+   140→
+   141→      const fast = liveAudioEngine.sampleFastLevels();
+   142→      const running = fast.isRunning;
+   143→      const roomRms = running ? fast.postRmsDb : telemetry.isRunning ? telemetry.postRmsDb : -96;
+   144→      const roomPeak = running ? fast.postPeakDb : telemetry.isRunning ? telemetry.postPeakDb : -96;
+   145→      const boost = broadcastDsp.enabled ? 3.5 : 0;
+   146→      const streamRms = roomRms > -90 ? Math.min(broadcastDsp.limiterCeilingDb, roomRms + boost) : -96;
+   147→      const streamPeak = roomPeak > -90 ? Math.min(broadcastDsp.limiterCeilingDb, roomPeak + boost) : -96;
+   148→
+   149→      setFastRoomDb(roomRms);
+   150→      setFastRoomPeakDb(roomPeak);
+   151→      setFastStreamDb(streamRms);
+   152→      setFastStreamPeakDb(streamPeak);
+   153→
+   154→      const amp = streamRms > -90 ? Math.max(0.03, Math.min(1, (streamRms + 54) / 54)) : 0.02;
+   155→      const hist = waveformHistoryRef.current;
+   156→      hist.push(amp);
+   157→      if (hist.length > 96) hist.shift();
+   158→
+   159→      const canvas = scopeCanvasRef.current;
+   160→      if (canvas) {
+   161→        const ctx = canvas.getContext('2d');
+   162→        if (ctx) {
+   163→          const w = canvas.width;
+   164→          const h = canvas.height;
+   165→          ctx.clearRect(0, 0, w, h);
+   166→          ctx.fillStyle = '#05080E';
+   167→          ctx.fillRect(0, 0, w, h);
+   168→
+   169→          // Target -14 LUFS guide line
+   170→          const targetY = h * 0.28;
+   171→          ctx.strokeStyle = 'rgba(16, 185, 129, 0.35)';
+   172→          ctx.setLineDash([4, 3]);
+   173→          ctx.beginPath();
+   174→          ctx.moveTo(0, targetY);
+   175→          ctx.lineTo(w, targetY);
+   176→          ctx.stroke();
+   177→          ctx.setLineDash([]);
+   178→
+   179→          const barW = w / hist.length;
+   180→          for (let i = 0; i < hist.length; i++) {
+   181→            const v = hist[i];
+   182→            const barH = Math.max(2, v * (h - 10));
+   183→            const x = i * barW;
+   184→            const y = (h - barH) / 2;
+   185→            ctx.fillStyle = v > 0.88 ? '#F59E0B' : broadcastDsp.enabled ? '#10B981' : '#38BDF8';
+   186→            ctx.fillRect(x, y, Math.max(1.5, barW - 1.5), barH);
+   187→          }
+   188→        }
+   189→      }
+   190→
+   191→      if (!cancelled) timerId = window.setTimeout(renderScope, 33);
+   192→    };
+   193→
+   194→    const onVis = () => {
+   195→      if (!document.hidden && timerId === null) renderScope();
+   196→    };
+   197→    if (!document.hidden) renderScope();
+   198→    document.addEventListener('visibilitychange', onVis);
+   199→    return () => {
+   200→      cancelled = true;
+   201→      if (timerId !== null) window.clearTimeout(timerId);
+   202→      document.removeEventListener('visibilitychange', onVis);
+   203→    };
+   204→  }, [broadcastDsp.enabled, broadcastDsp.limiterCeilingDb, telemetry.isRunning]);
+   205→
+   206→  // Auto-select designated OBS broadcast input & enforce exclusive audio lock if enabled
+   207→  useEffect(() => {
+   208→    if (!obsState.connected || obsState.audioInputs.length === 0) {
+   209→      lastAutoMutedRef.current.clear();
+   210→      return;
+   211→    }
+   212→    let resolvedDesignated = designatedObsInput;
+   213→    if (!resolvedDesignated) {
+   214→      const preferred =
+   215→        obsState.audioInputs.find((i) =>
+   216→          i.inputName.trim().toLocaleLowerCase() === 'hkm processed audio'
+   217→        ) ?? obsState.audioInputs.find((i) =>
+   218→          /cable|desktop|loopback|hkm|church/i.test(i.inputName)
+   219→        ) ?? obsState.audioInputs[0];
+   220→      if (preferred) {
+   221→        resolvedDesignated = preferred.inputName;
+   222→        setDesignatedObsInput(preferred.inputName);
+   223→      }
+   224→    }
+   225→    if (!exclusiveAudioLock) {
+   226→      lastAutoMutedRef.current.clear();
+   227→      return;
+   228→    }
+   229→    if (resolvedDesignated) {
+   230→      obsState.audioInputs.forEach((inp) => {
+   231→        const shouldMute = inp.inputName !== resolvedDesignated;
+   232→        if (inp.muted !== shouldMute && lastAutoMutedRef.current.get(inp.inputName) !== shouldMute) {
+   233→          lastAutoMutedRef.current.set(inp.inputName, shouldMute);
+   234→          void obsWsService.setInputMute(inp.inputName, shouldMute);
+   235→        }
+   236→      });
+   237→    }
+   238→  }, [obsState.connected, obsState.audioInputs, designatedObsInput, exclusiveAudioLock]);
+   239→
+   240→  const handleEnforceExclusiveObsAudio = async () => {
+   241→    const target = designatedObsInput || obsState.audioInputs[0]?.inputName;
+   242→    if (!target) return;
+   243→    setDesignatedObsInput(target);
+   244→    setExclusiveAudioLock(true);
+   245→    for (const inp of obsState.audioInputs) {
+   246→      await obsWsService.setInputMute(inp.inputName, inp.inputName !== target);
+   247→    }
+   248→  };
+   249→
+   250→  const handleSyncAvOffsetToObs = async () => {
+   251→    const target = designatedObsInput || obsState.audioInputs[0]?.inputName;
+   252→    if (!target) return;
+   253→    await obsWsService.setInputAudioSyncOffset(target, broadcastDsp.avSyncOffsetMs);
+   254→  };
+   255→
+   256→  const roomLufs = telemetry.isRunning ? telemetry.estimatedLufs : -70;
+   257→  const broadcastLufs = telemetry.isRunning
+   258→    ? Math.max(-36, Math.min(-11.5, roomLufs + (broadcastDsp.enabled ? 3.2 : 0)))
+   259→    : -70;
+   260→  const lufsDelta = telemetry.isRunning
+   261→    ? Number((broadcastLufs - broadcastDsp.targetLufs).toFixed(1))
+   262→    : 0;
+   263→
+   264→  const handleConnectObs = () => {
+   265→    setDismissedOfflineWarning(false);
+   266→    obsWsService.connect(wsUrl, wsPassword);
+   267→  };
+   268→
+   269→  const handleDisconnectObs = () => {
+   270→    obsWsService.disconnect();
+   271→  };
+   272→
+   273→  const handleToggleStream = async () => {
+   274→    await obsWsService.toggleStream();
+   275→  };
+   276→
+   277→  const handleSceneClick = async (scene: string) => {
+   278→    if (obsState.connected) {
+   279→      await obsWsService.setProgramScene(scene);
+   280→    } else {
+   281→      onUpdateObs({ activeScene: scene });
+   282→    }
+   283→  };
+   284→
+   285→  const handleSyncCheck = async () => {
+   286→    if (obsState.connected) {
+   287→      await obsWsService.syncInitialObsState();
+   288→    }
+   289→  };
+   290→
+   291→  const handleDismissStereoNote = () => {
+   292→    setDismissedStereoNote(true);
+   293→    try {
+   294→      window.localStorage.setItem('church_audio_stereo_note_dismissed', 'true');
+   295→    } catch {
+   296→      // ignore
+   297→    }
+   298→  };
+   299→
+   300→  return (
+   301→    <div className="space-y-4">
+   302→      {/* Studio Broadcast Header */}
+   303→      <div className="rounded-lg border border-slate-800 bg-gradient-to-b from-[#161D29] to-[#0E131C] p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+   304→        <div className="flex items-center gap-3">
+   305→          <div
+   306→            className={`w-2.5 h-8 rounded-xs ${
+   307→              obsState.telemetry.streaming
+   308→                ? 'bg-red-500 shadow-[0_0_12px_rgba(239,68,68,0.8)] animate-pulse'
+   309→                : obsState.connected
+   310→                  ? 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.7)]'
+   311→                  : 'bg-sky-400 shadow-[0_0_10px_rgba(56,189,248,0.6)]'
+   312→            }`}
+   313→          />
+   314→          <div>
+   315→            <div className="flex items-center gap-2">
+   316→              <span className="font-mono text-[11px] font-bold text-sky-400">08</span>
+   317→              <h1 className="font-display text-lg font-semibold text-white tracking-tight flex items-center gap-2">
+   318→                <span>LIVESTREAM BROADCAST &amp; OBS STUDIO CONSOLE</span>
+   319→                {obsState.connected ? (
+   320→                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+   321→                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+   322→                    CONNECTED
+   323→                  </span>
+   324→                ) : obsState.connecting ? (
+   325→                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-amber-500/15 border border-amber-500/30 text-amber-300">
+   326→                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+   327→                    CONNECTING...
+   328→                  </span>
+   329→                ) : (
+   330→                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-slate-800 border border-slate-700 text-slate-400">
+   331→                    <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
+   332→                    STANDBY
+   333→                  </span>
+   334→                )}
+   335→              </h1>
+   336→            </div>
+   337→            <p className="text-[11px] font-mono text-slate-400">
+   338→              {telemetry.isRunning
+   339→                ? `Dedicated Stream Bus (${broadcastDsp.targetLufs} LUFS · Δ ${lufsDelta > 0 ? `+${lufsDelta}` : lufsDelta}) · A/V Sync Offset · Loop Guard`
+   340→                : `Stream Bus Standby (Target ${broadcastDsp.targetLufs} LUFS) · A/V Sync Offset · Loop Guard`}
+   341→            </p>
+   342→          </div>
+   343→        </div>
+   344→
+   345→        <div className="flex items-center gap-2">
+   346→          <button
+   347→            type="button"
+   348→            onClick={() => setShowSettings((prev) => !prev)}
+   349→            title="Configure OBS WebSocket Host, Port & Password"
+   350→            className={`h-8 px-2.5 rounded border font-mono text-[11px] flex items-center gap-1.5 transition-colors ${
+   351→              showSettings
+   352→                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+   353→                : 'border-slate-700 bg-[#121824] text-slate-300 hover:border-slate-500'
+   354→            }`}
+   355→          >
+   356→            <Settings2 className="w-3.5 h-3.5" />
+   357→            <span>WS CONFIG</span>
+   358→          </button>
+   359→
+   360→          {obsState.connected ? (
+   361→            <ConsolePushButton
+   362→              label="DISCONNECT WS"
+   363→              active={true}
+   364→              tone="emerald"
+   365→              onClick={handleDisconnectObs}
+   366→            />
+   367→          ) : (
+   368→            <ConsolePushButton
+   369→              label={obsState.connecting ? 'CONNECTING...' : 'CONNECT OBS WS'}
+   370→              active={false}
+   371→              tone="emerald"
+   372→              onClick={handleConnectObs}
+   373→            />
+   374→          )}
+   375→
+   376→          <ConsolePushButton
+   377→            label={obsState.telemetry.streaming ? 'ON AIR · STOP STREAM' : 'GO LIVE (OBS)'}
+   378→            active={obsState.telemetry.streaming}
+   379→            tone="red"
+   380→            disabled={!obsState.connected}
+   381→            onClick={handleToggleStream}
+   382→          />
+   383→        </div>
+   384→      </div>
+   385→
+   386→      {/* Expandable OBS WebSocket Configuration Drawer */}
+   387→      {showSettings && (
+   388→        <div className="p-3.5 rounded-lg border border-slate-700 bg-[#0B0F19] text-xs font-mono space-y-3">
+   389→          <div className="flex items-center justify-between text-slate-300 border-b border-slate-800 pb-2">
+   390→            <span className="font-semibold flex items-center gap-2 text-white">
+   391→              <Radio className="w-4 h-4 text-sky-400" />
+   392→              <span>OBS STUDIO WEBSOCKET V5 CONNECTION SETTINGS</span>
+   393→            </span>
+   394→            <button
+   395→              type="button"
+   396→              onClick={() => setShowSettings(false)}
+   397→              className="p-1 text-slate-400 hover:text-slate-200"
+   398→            >
+   399→              <X className="w-4 h-4" />
+   400→            </button>
+   401→          </div>
+   402→
+   403→          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+   404→            <div>
+   405→              <label className="block text-[11px] text-slate-400 mb-1">WebSocket Server URL</label>
+   406→              <input
+   407→                type="text"
+   408→                value={wsUrl}
+   409→                onChange={(e) => {
+   410→                  setWsUrl(e.target.value);
+   411→                  obsWsService.setConfig(e.target.value, wsPassword);
+   412→                }}
+   413→                placeholder="ws://127.0.0.1:4455"
+   414→                className="w-full px-2.5 py-1.5 rounded border border-slate-700 bg-[#141B28] text-white focus:border-sky-500 focus:outline-none"
+   415→              />
+   416→            </div>
+   417→            <div>
+   418→              <label className="block text-[11px] text-slate-400 mb-1 flex items-center justify-between">
+   419→                <span>Server Password (SHA-256 Authenticated)</span>
+   420→                <span className="text-[10px] text-slate-500">Auto-detected from OBS</span>
+   421→              </label>
+   422→              <div className="relative">
+   423→                <input
+   424→                  type={showPassword ? 'text' : 'password'}
+   425→                  value={wsPassword}
+   426→                  onChange={(e) => {
+   427→                    setWsPassword(e.target.value);
+   428→                    obsWsService.setConfig(wsUrl, e.target.value);
+   429→                  }}
+   430→                  placeholder="Enter OBS WebSocket password"
+   431→                  className="w-full pl-8 pr-8 py-1.5 rounded border border-slate-700 bg-[#141B28] text-white focus:border-sky-500 focus:outline-none"
+   432→                />
+   433→                <Key className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+   434→                <button
+   435→                  type="button"
+   436→                  onClick={() => setShowPassword((p) => !p)}
+   437→                  className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200"
+   438→                >
+   439→                  {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+   440→                </button>
+   441→              </div>
+   442→            </div>
+   443→          </div>
+   444→
+   445→          <div className="flex items-center justify-between pt-1">
+   446→            <span className="text-[11px] text-slate-400">
+   447→              Protocol: obs-websocket v5 · Port 4455 enabled in OBS Studio settings
+   448→            </span>
+   449→            <div className="flex items-center gap-2">
+   450→              <button
+   451→                type="button"
+   452→                onClick={handleConnectObs}
+   453→                className="px-3 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold text-xs"
+   454→              >
+   455→                Test &amp; Connect Now
+   456→              </button>
+   457→            </div>
+   458→          </div>
+   459→        </div>
+   460→      )}
+   461→
+   462→      {/* OBS Offline Smart Guidance Card (Dismissible & Actionable) */}
+   463→      {!obsState.connected && !dismissedOfflineWarning && (
+   464→        <div className="p-3.5 rounded-lg border border-slate-800 bg-[#0C101A] text-xs font-mono text-slate-300 flex items-start justify-between gap-3 shadow-md">
+   465→          <div className="flex items-start gap-3">
+   466→            <Tv className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
+   467→            <div className="space-y-1">
+   468→              <div className="font-semibold text-white flex items-center gap-2">
+   469→                <span>OBS Studio Standby</span>
+   470→                <span className="text-slate-500 text-[11px]">({wsUrl})</span>
+   471→              </div>
+   472→              <p className="text-slate-400 text-[11px] leading-relaxed">
+   473→                OBS WebSocket server v5 is configured on port 4455. Launch OBS Studio on this computer, then click{' '}
+   474→                <button
+   475→                  type="button"
+   476→                  onClick={handleConnectObs}
+   477→                  className="text-sky-400 underline hover:text-sky-300 font-semibold inline"
+   478→                >
+   479→                  Connect OBS WS
+   480→                </button>{' '}
+   481→                to sync live program scenes, stream controls, and dropped frames.
+   482→              </p>
+   483→            </div>
+   484→          </div>
+   485→          <div className="flex items-center gap-2 shrink-0">
+   486→            <button
+   487→              type="button"
+   488→              onClick={handleConnectObs}
+   489→              className="px-2.5 py-1 rounded border border-sky-500/50 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 text-[11px]"
+   490→            >
+   491→              Retry
+   492→            </button>
+   493→            <button
+   494→              type="button"
+   495→              onClick={() => setDismissedOfflineWarning(true)}
+   496→              className="p-1 text-slate-500 hover:text-slate-300"
+   497→              title="Dismiss note"
+   498→            >
+   499→              <X className="w-4 h-4" />
+   500→            </button>
+   501→          </div>
+   502→        </div>
+   503→      )}
+   504→
+   505→      {/* OBS APP CAPTURE OF HKM'S POST-DSP OUTPUT (NO VIRTUAL DRIVER) */}
+   506→      <div className="p-3.5 rounded-xl border border-emerald-500/40 bg-gradient-to-r from-[#081814] via-[#09141E] to-[#070B13] flex flex-col gap-3 shadow-lg">
+   507→        <div className="flex items-start gap-3">
+   508→          <div className="p-2.5 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-300">
+   509→            <Radio className="w-5 h-5" />
+   510→          </div>
+   511→          <div className="min-w-0">
+   512→            <div className="flex items-center gap-2">
+   513→              <span className="font-mono text-xs font-bold text-white uppercase tracking-wider">
+   514→                Send Processed HKM Audio to OBS
+   515→              </span>
+   516→              <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+   517→                processedAudioSource
+   518→                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+   519→                  : 'bg-amber-500/15 border-amber-500/50 text-amber-200'
+   520→              }`}>
+   521→                {processedAudioSource ? 'SOURCE DETECTED' : 'OBS SETUP REQUIRED'}
+   522→              </span>
+   523→            </div>
+   524→            <p className="font-mono text-[11px] text-slate-300 mt-0.5">
+   525→              OBS captures HKM’s post-DSP application audio directly. This uses OBS’s built-in Application Audio Capture source; no VB-Audio cable or extra audio driver is required.
+   526→            </p>
+   527→          </div>
+   528→        </div>
+   529→        <div className="ml-11 text-[10px] font-mono text-slate-300">
+   530→          {processedOutputActive
+   531→            ? 'HKM is rendering the processed signal to its selected output; OBS can capture this application audio.'
+   532→            : 'OBS can capture the signal while HKM renders it. Start the processed output route below; the same signal will play through the selected speakers.'}
+   533→        </div>
+   534→        <div className="ml-11 text-[9px] font-mono text-amber-200/90">
+   535→          OBS receives the main console DSP output. The separate broadcast mastering controls below are not inserted into this application audio path.
+   536→        </div>
+   537→        <ol className="grid gap-1.5 pl-11 font-mono text-[10px] text-slate-200 leading-relaxed">
+   538→          <li>1. In OBS Studio 28+ on Windows, Sources → + → <strong className="text-white">Application Audio Capture (BETA)</strong>.</li>
+   539→          <li>2. Select the <strong className="text-white">Church Audio Intelligence</strong> window and name the source <strong className="text-white">HKM Processed Audio</strong>.</li>
+   540→          <li>3. In OBS Settings → Audio, disable global <strong className="text-white">Desktop Audio</strong> to prevent a second, unprocessed copy.</li>
+   541→          <li>4. Leave the source’s audio monitoring off, add it to the stream scenes, and assign it to the intended stream track.</li>
+   542→        </ol>
+   543→        {!processedOutputActive && (
+   544→          <div className="ml-11">
+   545→            <button
+   546→              type="button"
+   547→              onClick={onEnableProcessedOutput}
+   548→              className="px-3 py-1.5 rounded border border-emerald-400/60 bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-100 font-mono text-[10px] font-bold"
+   549→            >
+   550→              START HKM PROCESSED OUTPUT
+   551→            </button>
+   552→          </div>
+   553→        )}
+   554→        <div className="ml-11 text-[10px] font-mono text-slate-400">
+   555→          {obsState.connected
+   556→            ? processedAudioSource
+   557→              ? `OBS WebSocket sees “${processedAudioSource.inputName}” (${processedAudioSource.inputKind}). Confirm its meter moves while HKM audio is playing.`
+   558→              : 'OBS WebSocket is connected, but the named processed audio source is not in OBS yet.'
+   559→            : 'Connect OBS WebSocket to let HKM detect the named source here. OBS application capture itself works without WebSocket.'}
+   560→        </div>
+   561→      </div>
+   562→
+   563→      {/* Stereo Bus Advisory Card (Dismissible & Clean) */}
+   564→      {!device.capabilities.perChannelCapture && (
+   565→        dismissedStereoNote ? (
+   566→          <div className="flex items-center justify-between px-3 py-1.5 rounded border border-slate-800 bg-[#0A0E16] text-[11px] font-mono text-slate-400">
+   567→            <span className="flex items-center gap-2">
+   568→              <Info className="w-3.5 h-3.5 text-sky-400" />
+   569→              <span>Stereo Bus Mode: Summed 2-Ch USB ({device.model})</span>
+   570→            </span>
+   571→            <button
+   572→              type="button"
+   573→              onClick={() => setDismissedStereoNote(false)}
+   574→              className="text-sky-400 hover:underline"
+   575→            >
+   576→              View Routing Note
+   577→            </button>
+   578→          </div>
+   579→        ) : (
+   580→          <div className="p-3 rounded-lg border border-slate-800 bg-[#0E131E] text-xs text-slate-300 flex items-start justify-between gap-3">
+   581→            <div className="flex items-start gap-2.5">
+   582→              <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+   583→              <div className="text-[11px] leading-relaxed">
+   584→                <span className="font-semibold font-mono text-white">ROUTING ADVISORY ({device.model}): </span>
+   585→                This mixer exposes a 2-channel USB stereo bus. Broadcast EQ/limiting processes the summed stereo bus; route AUX/GROUP outputs to a 4+ channel interface or digital mixer for separate stream stems.
+   586→              </div>
+   587→            </div>
+   588→            <button
+   589→              type="button"
+   590→              onClick={handleDismissStereoNote}
+   591→              className="px-2 py-0.5 rounded border border-slate-700 bg-slate-800 text-[10px] font-mono text-slate-300 hover:text-white hover:bg-slate-700 shrink-0"
+   592→              title="Acknowledge note"
+   593→            >
+   594→              Acknowledge
+   595→            </button>
+   596→          </div>
+   597→        )
+   598→      )}
+   599→
+   600→      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+   601→        {/* Left Broadcast DSP Processor */}
+   602→        <div className="xl:col-span-6 rounded-lg border border-slate-800 bg-[#0D1119] p-3.5 flex flex-col justify-between gap-4">
+   603→          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+   604→            <span className="font-mono text-xs font-semibold text-white uppercase">
+   605→              Broadcast Mastering &amp; Sync Rack
+   606→            </span>
+   607→            <div className="flex items-center gap-1.5">
+   608→              <ConsolePushButton
+   609→                label={broadcastDsp.monoSum ? 'MONO SUM' : 'STEREO'}
+   610→                active={broadcastDsp.monoSum}
+   611→                tone="amber"
+   612→                onClick={() => onUpdateBroadcastDsp({ monoSum: !broadcastDsp.monoSum })}
+   613→              />
+   614→              <ConsolePushButton
+   615→                label={broadcastDsp.enabled ? 'DSP ACTIVE' : 'BYPASS'}
+   616→                active={broadcastDsp.enabled}
+   617→                tone="emerald"
+   618→                onClick={() => onUpdateBroadcastDsp({ enabled: !broadcastDsp.enabled })}
+   619→              />
+   620→            </div>
+   621→          </div>
+   622→
+   623→          {/* Twin Room vs Stream Arc Gauges + LED Bars */}
+   624→          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+   625→            <div className="sm:col-span-4">
+   626→              <ArcGauge
+   627→                label="Sanctuary PA"
+   628→                value={telemetry.isRunning ? Math.max(0, 40 + roomLufs) : 0}
+   629→                max={40}
+   630→                displayValue={telemetry.isRunning ? `${roomLufs.toFixed(1)}` : '--'}
+   631→                sublabel="LUFS Room"
+   632→                tone="sky"
+   633→              />
+   634→            </div>
+   635→            <div className="sm:col-span-4 flex items-center justify-around py-2 bg-[#070A10] border border-slate-800 rounded">
+   636→              <div className="flex flex-col items-center gap-1">
+   637→                <SegmentedLedMeter
+   638→                  levelDb={fastRoomDb}
+   639→                  peakDb={fastRoomPeakDb}
+   640→                  height={98}
+   641→                  segments={14}
+   642→                />
+   643→                <span className="font-mono text-[9px] text-slate-400">ROOM</span>
+   644→              </div>
+   645→              <div className="flex flex-col items-center gap-1">
+   646→                <SegmentedLedMeter
+   647→                  levelDb={fastStreamDb}
+   648→                  peakDb={fastStreamPeakDb}
+   649→                  muted={!broadcastDsp.enabled}
+   650→                  height={98}
+   651→                  segments={14}
+   652→                />
+   653→                <span className="font-mono text-[9px] text-emerald-400 font-bold">STREAM</span>
+   654→              </div>
+   655→            </div>
+   656→            <div className="sm:col-span-4">
+   657→              <ArcGauge
+   658→                label="Broadcast Bus"
+   659→                value={telemetry.isRunning ? Math.max(0, 40 + broadcastLufs) : 0}
+   660→                max={40}
+   661→                displayValue={telemetry.isRunning ? `${broadcastLufs.toFixed(1)}` : '--'}
+   662→                sublabel={`Target ${broadcastDsp.targetLufs} LUFS`}
+   663→                tone="emerald"
+   664→              />
+   665→            </div>
+   666→          </div>
+   667→
+   668→          {/* Broadcast Rotary Encoders */}
+   669→          <div className="grid grid-cols-5 gap-2 py-2.5 bg-[#070A10] border border-slate-800 rounded place-items-center">
+   670→            <RotaryKnob
+   671→              label="COMP THR"
+   672→              value={broadcastDsp.speechCompThresholdDb}
+   673→              min={-32}
+   674→              max={-8}
+   675→              step={1}
+   676→              defaultValue={-20}
+   677→              unit="dB"
+   678→              size={48}
+   679→              accent="sky"
+   680→              onChange={(next) => onUpdateBroadcastDsp({ speechCompThresholdDb: next })}
+   681→            />
+   682→            <RotaryKnob
+   683→              label="LOW-CUT"
+   684→              value={broadcastDsp.lowCutHz}
+   685→              min={40}
+   686→              max={160}
+   687→              step={5}
+   688→              defaultValue={90}
+   689→              unit="Hz"
+   690→              size={48}
+   691→              accent="amber"
+   692→              onChange={(next) => onUpdateBroadcastDsp({ lowCutHz: next })}
+   693→            />
+   694→            <RotaryKnob
+   695→              label="PRESENCE"
+   696→              value={broadcastDsp.presenceBoostDb}
+   697→              min={-3}
+   698→              max={6}
+   699→              step={0.5}
+   700→              defaultValue={1.5}
+   701→              unit="dB"
+   702→              size={48}
+   703→              accent="emerald"
+   704→              onChange={(next) => onUpdateBroadcastDsp({ presenceBoostDb: next })}
+   705→            />
+   706→            <RotaryKnob
+   707→              label="CEILING"
+   708→              value={broadcastDsp.limiterCeilingDb}
+   709→              min={-3}
+   710→              max={0}
+   711→              step={0.1}
+   712→              defaultValue={-1.0}
+   713→              unit="dB"
+   714→              size={48}
+   715→              accent="red"
+   716→              onChange={(next) => onUpdateBroadcastDsp({ limiterCeilingDb: next })}
+   717→            />
+   718→            <RotaryKnob
+   719→              label="A/V SYNC"
+   720→              value={broadcastDsp.avSyncOffsetMs}
+   721→              min={0}
+   722→              max={250}
+   723→              step={2}
+   724→              defaultValue={42}
+   725→              unit="ms"
+   726→              size={48}
+   727→              accent="sky"
+   728→              onChange={(next) => onUpdateBroadcastDsp({ avSyncOffsetMs: next })}
+   729→            />
+   730→          </div>
+   731→
+   732→          {/* Broadcast Stem Balance & Loudness Drift */}
+   733→          <div className="p-3 rounded bg-[#070A10] border border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+   734→            <div className="sm:col-span-7 grid grid-cols-3 gap-2 place-items-center">
+   735→              <RotaryKnob
+   736→                label="SPEECH BUS"
+   737→                value={speechStemDb}
+   738→                min={-12}
+   739→                max={6}
+   740→                step={0.5}
+   741→                defaultValue={0}
+   742→                unit="dB"
+   743→                size={44}
+   744→                accent="emerald"
+   745→                onChange={setSpeechStemDb}
+   746→              />
+   747→              <RotaryKnob
+   748→                label="BAND MIX"
+   749→                value={bandStemDb}
+   750→                min={-18}
+   751→                max={3}
+   752→                step={0.5}
+   753→                defaultValue={-2.5}
+   754→                unit="dB"
+   755→                size={44}
+   756→                accent="sky"
+   757→                onChange={setBandStemDb}
+   758→              />
+   759→              <RotaryKnob
+   760→                label="ROOM MIC"
+   761→                value={roomAmbiencePct}
+   762→                min={0}
+   763→                max={60}
+   764→                step={2}
+   765→                defaultValue={18}
+   766→                unit="%"
+   767→                size={44}
+   768→                accent="amber"
+   769→                onChange={setRoomAmbiencePct}
+   770→              />
+   771→            </div>
+   772→            <div className="sm:col-span-5 font-mono text-[10px] space-y-1.5 border-t sm:border-t-0 sm:border-l border-slate-800 pt-2 sm:pt-0 sm:pl-3">
+   773→              <div className="flex justify-between text-slate-400">
+   774→                <span>LUFS TARGET DRIFT</span>
+   775→                <span className={Math.abs(lufsDelta) <= 1.5 ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+   776→                  {lufsDelta > 0 ? `+${lufsDelta}` : lufsDelta} LU
+   777→                </span>
+   778→              </div>
+   779→              <div className="h-2 rounded-xs bg-[#0D1119] border border-slate-800 relative overflow-hidden">
+   780→                <div className="absolute left-1/2 top-0 bottom-0 w-px bg-slate-600" />
+   781→                <div
+   782→                  className={`absolute top-0.5 bottom-0.5 w-2 rounded-xs ${Math.abs(lufsDelta) <= 1.5 ? 'bg-emerald-400' : 'bg-amber-400'}`}
+   783→                  style={{ left: `${Math.max(6, Math.min(88, 50 + lufsDelta * 6))}%` }}
+   784→                />
+   785→              </div>
+   786→              <div className="text-[9px] text-slate-500">
+   787→                YouTube/Facebook Target: {broadcastDsp.targetLufs} LUFS
+   788→              </div>
+   789→            </div>
+   790→          </div>
+   791→
+   792→          {/* Live Broadcast Output Waveform Scope */}
+   793→          <div className="p-2.5 rounded bg-[#05080E] border border-emerald-500/25 space-y-1.5">
+   794→            <div className="flex items-center justify-between font-mono text-[10px]">
+   795→              <span className="text-emerald-300 font-bold uppercase flex items-center gap-1.5">
+   796→                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+   797→                Live Broadcast Stream Waveform Scope
+   798→              </span>
+   799→              <span className="text-slate-400 tabular-nums">
+   800→                Peak: <strong className="text-white">{fastStreamPeakDb > -90 ? `${fastStreamPeakDb.toFixed(1)} dBFS` : '--'}</strong> · Ceiling: {broadcastDsp.limiterCeilingDb.toFixed(1)} dB
+   801→              </span>
+   802→            </div>
+   803→            <canvas
+   804→              ref={scopeCanvasRef}
+   805→              width={520}
+   806→              height={54}
+   807→              className="w-full h-14 rounded border border-slate-800/80 block"
+   808→            />
+   809→          </div>
+   810→        </div>
+   811→
+   812→        {/* Right OBS Studio Scene Matrix & Telemetry */}
+   813→        <div className="xl:col-span-6 rounded-lg border border-slate-800 bg-[#0D1119] p-3.5 flex flex-col justify-between gap-4">
+   814→          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+   815→            <span className="font-mono text-xs font-semibold text-white uppercase flex items-center gap-2">
+   816→              <Radio className="w-4 h-4 text-sky-400" />
+   817→              <span>OBS Studio v5 WebSocket Switcher</span>
+   818→            </span>
+   819→            <span className="font-mono text-[11px] text-slate-400 flex items-center gap-2">
+   820→              <span className={`w-2 h-2 rounded-full ${obsState.connected ? 'bg-emerald-400 shadow-[0_0_6px_#10B981]' : 'bg-slate-600'}`} />
+   821→              <span>{wsUrl}</span>
+   822→            </span>
+   823→          </div>
+   824→
+   825→          <div className="space-y-2">
+   826→            <div className="flex items-center justify-between">
+   827→              <div className="font-mono text-[10px] text-slate-400 uppercase">
+   828→                Program Scene Pads {obsState.connected ? '(Live OBS Synced)' : '(Local Mode)'}
+   829→              </div>
+   830→              {obsState.connected && (
+   831→                <span className="font-mono text-[10px] text-sky-400">
+   832→                  Active: {obsState.activeScene}
+   833→                </span>
+   834→              )}
+   835→            </div>
+   836→            <div className="grid grid-cols-2 gap-2.5">
+   837→              {obsState.scenes.map((scene) => {
+   838→                const active = obsState.activeScene === scene;
+   839→                return (
+   840→                  <button
+   841→                    key={scene}
+   842→                    type="button"
+   843→                    onClick={() => handleSceneClick(scene)}
+   844→                    className={`px-3 py-2.5 rounded border font-mono text-xs text-left transition-all flex items-center justify-between cursor-pointer ${
+   845→                      active
+   846→                        ? 'border-sky-400 bg-sky-500/20 text-white shadow-[0_0_12px_rgba(56,189,248,0.25)]'
+   847→                        : 'border-slate-800 bg-[#090D14] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+   848→                    }`}
+   849→                  >
+   850→                    <span className="truncate">{scene}</span>
+   851→                    <span
+   852→                      className={`w-2 h-2 rounded-full shrink-0 ${
+   853→                        active ? 'bg-sky-400 shadow-[0_0_6px_#38BDF8]' : 'bg-slate-700'
+   854→                      }`}
+   855→                    />
+   856→                  </button>
+   857→                );
+   858→              })}
+   859→            </div>
+   860→          </div>
+   861→
+   862→          {/* OBS Transport: Record, Studio Mode & Sync A/V */}
+   863→          <div className="grid grid-cols-3 gap-2 font-mono text-[10px]">
+   864→            <button
+   865→              type="button"
+   866→              disabled={!obsState.connected}
+   867→              onClick={() => void obsWsService.toggleRecord()}
+   868→              className={`py-2 px-2.5 rounded border font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 ${
+   869→                obsState.telemetry.recording
+   870→                  ? 'bg-rose-600 text-white border-rose-400 animate-pulse'
+   871→                  : 'bg-[#090D14] border-slate-700 text-slate-300 hover:text-white'
+   872→              }`}
+   873→            >
+   874→              <Circle className="w-3 h-3 fill-current" />
+   875→              {obsState.telemetry.recording ? 'STOP REC' : 'REC SERMON'}
+   876→            </button>
+   877→
+   878→            <button
+   879→              type="button"
+   880→              disabled={!obsState.connected}
+   881→              onClick={() => void obsWsService.toggleStudioMode()}
+   882→              className={`py-2 px-2.5 rounded border font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 ${
+   883→                obsState.studioModeEnabled
+   884→                  ? 'bg-amber-500/25 text-amber-200 border-amber-400/60'
+   885→                  : 'bg-[#090D14] border-slate-700 text-slate-300 hover:text-white'
+   886→              }`}
+   887→            >
+   888→              <ArrowRightLeft className="w-3 h-3" />
+   889→              STUDIO: {obsState.studioModeEnabled ? 'ON' : 'OFF'}
+   890→            </button>
+   891→
+   892→            <button
+   893→              type="button"
+   894→              disabled={!obsState.connected}
+   895→              onClick={() => void obsWsService.triggerTransition()}
+   896→              className="py-2 px-2.5 rounded border border-sky-500/50 bg-sky-500/20 hover:bg-sky-500/35 text-sky-200 font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+   897→            >
+   898→              CUT / TRANSITION
+   899→            </button>
+   900→          </div>
+   901→
+   902→          {/* OBS Exclusive Audio Isolation + Live OBS Audio Mixer */}
+   903→          <div className="p-3 rounded border border-emerald-500/30 bg-[#080F0D] space-y-2.5">
+   904→            <div className="flex flex-wrap items-center justify-between gap-2">
+   905→              <span className="font-mono text-[10px] font-bold text-emerald-300 uppercase flex items-center gap-1.5">
+   906→                <Lock className="w-3.5 h-3.5" />
+   907→                OBS Exclusive App-Audio Lock
+   908→              </span>
+   909→              <div className="flex items-center gap-1.5">
+   910→                <button
+   911→                  type="button"
+   912→                  disabled={!obsState.connected}
+   913→                  onClick={() => void handleSyncAvOffsetToObs()}
+   914→                  className="px-2 py-1 rounded border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/30 text-sky-200 font-mono text-[10px] font-bold cursor-pointer disabled:opacity-40"
+   915→                >
+   916→                  Sync {broadcastDsp.avSyncOffsetMs}ms A/V
+   917→                </button>
+   918→                <button
+   919→                  type="button"
+   920→                  disabled={!obsState.connected || obsState.audioInputs.length === 0}
+   921→                  onClick={() =>
+   922→                    exclusiveAudioLock
+   923→                      ? setExclusiveAudioLock(false)
+   924→                      : void handleEnforceExclusiveObsAudio()
+   925→                  }
+   926→                  className={`px-2.5 py-1 rounded border font-mono text-[10px] font-bold cursor-pointer disabled:opacity-40 ${
+   927→                    exclusiveAudioLock
+   928→                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+   929→                      : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/35'
+   930→                  }`}
+   931→                >
+   932→                  {exclusiveAudioLock ? 'EXCLUSIVE LOCK ON' : 'MUTE ALL OTHER OBS MICS'}
+   933→                </button>
+   934→              </div>
+   935→            </div>
+   936→
+   937→            {obsState.connected && obsState.audioInputs.length > 0 ? (
+   938→              <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+   939→                {obsState.audioInputs.map((inp) => {
+   940→                  const isAppFeed = designatedObsInput === inp.inputName;
+   941→                  return (
+   942→                    <div
+   943→                      key={inp.inputName}
+   944→                      className={`px-2.5 py-1.5 rounded border flex items-center justify-between gap-2 font-mono text-[10px] ${
+   945→                        isAppFeed
+   946→                          ? 'border-emerald-400/50 bg-emerald-950/30'
+   947→                          : 'border-slate-800 bg-[#06090F]'
+   948→                      }`}
+   949→                    >
+   950→                      <div className="flex items-center gap-2 min-w-0">
+   951→                        <input
+   952→                          type="radio"
+   953→                          name="designated-obs-feed"
+   954→                          checked={isAppFeed}
+   955→                          onChange={() => setDesignatedObsInput(inp.inputName)}
+   956→                          title="Designate as App Broadcast Feed"
+   957→                          className="accent-emerald-400 cursor-pointer"
+   958→                        />
+   959→                        <span className="text-white font-semibold truncate">{inp.inputName}</span>
+   960→                        {isAppFeed && (
+   961→                          <span className="px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[8px] font-bold">
+   962→                            APP FEED
+   963→                          </span>
+   964→                        )}
+   965→                      </div>
+   966→                      <div className="flex items-center gap-2 shrink-0">
+   967→                        <input
+   968→                          type="range"
+   969→                          min={-48}
+   970→                          max={6}
+   971→                          step={0.5}
+   972→                          value={inp.volumeDb}
+   973→                          onChange={(e) =>
+   974→                            void obsWsService.setInputVolumeDb(inp.inputName, parseFloat(e.target.value))
+   975→                          }
+   976→                          className="w-16 accent-sky-400 cursor-pointer"
+   977→                        />
+   978→                        <span className="w-11 text-right text-slate-300 tabular-nums">
+   979→                          {inp.volumeDb.toFixed(1)}dB
+   980→                        </span>
+   981→                        <button
+   982→                          type="button"
+   983→                          onClick={() => void obsWsService.setInputMute(inp.inputName, !inp.muted)}
+   984→                          className={`px-2 py-0.5 rounded border font-bold cursor-pointer flex items-center gap-1 ${
+   985→                            inp.muted
+   986→                              ? 'bg-red-600/80 border-red-400 text-white'
+   987→                              : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+   988→                          }`}
+   989→                        >
+   990→                          {inp.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+   991→                          {inp.muted ? 'MUTED' : 'LIVE'}
+   992→                        </button>
+   993→                      </div>
+   994→                    </div>
+   995→                  );
+   996→                })}
+   997→              </div>
+   998→            ) : (
+   999→              <p className="font-mono text-[10px] text-slate-400">
+  1000→                Connect OBS WebSocket above to view &amp; mute all OBS mics/inputs and lock the stream exclusively to this app&apos;s audio.
+  1001→              </p>
+  1002→            )}
+  1003→          </div>
+  1004→
+  1005→          {/* Feedback Loop Guard */}
+  1006→          <div className="p-3 rounded border border-slate-800 bg-[#090D14] space-y-2">
+  1007→            <div className="flex items-center justify-between text-xs">
+  1008→              <span className="font-mono font-semibold text-slate-200">
+  1009→                OBS AUDIO MONITORING (FEEDBACK GUARD)
+  1010→              </span>
+  1011→              {obsStatus.audioMonitorMode === 'Monitor Off' ? (
+  1012→                <span className="flex items-center gap-1 text-emerald-400 font-mono text-[11px]">
+  1013→                  <CheckCircle2 className="w-3.5 h-3.5" />
+  1014→                  <span>LOOP SAFE</span>
+  1015→                </span>
+  1016→              ) : (
+  1017→                <span className="flex items-center gap-1 text-amber-400 font-mono text-[11px]">
+  1018→                  <AlertTriangle className="w-3.5 h-3.5" />
+  1019→                  <span>LOOP RISK</span>
+  1020→                </span>
+  1021→              )}
+  1022→            </div>
+  1023→            <select
+  1024→              value={obsStatus.audioMonitorMode}
+  1025→              onChange={(e) =>
+  1026→                onUpdateObs({
+  1027→                  audioMonitorMode: e.target.value as ObsStatus['audioMonitorMode'],
+  1028→                })
+  1029→              }
+  1030→              className="w-full px-2.5 py-1.5 rounded border border-slate-700 bg-[#121824] text-slate-200 text-xs font-mono"
+  1031→            >
+  1032→              <option value="Monitor Off">Monitor Off (Recommended — prevents PA feedback loop)</option>
+  1033→              <option value="Monitor Only">Monitor Only (Mute Output)</option>
+  1034→              <option value="Monitor and Output">Monitor and Output (Caution)</option>
+  1035→            </select>
+  1036→          </div>
+  1037→
+  1038→          <div className="grid grid-cols-3 gap-3 p-2.5 rounded bg-[#070A10] border border-slate-800 font-mono text-xs items-center">
+  1039→            <div>
+  1040→              <div className="text-[10px] text-slate-500">BITRATE</div>
+  1041→              <div className="text-slate-100 tabular-nums">
+  1042→                {obsState.telemetry.streaming ? `${obsState.telemetry.bitrateKbps} kbps` : 'IDLE'}
+  1043→              </div>
+  1044→            </div>
+  1045→            <div>
+  1046→              <div className="text-[10px] text-slate-500">DROPPED</div>
+  1047→              <div className="text-emerald-400 tabular-nums">
+  1048→                {obsState.telemetry.droppedFrames} frames
+  1049→              </div>
+  1050→            </div>
+  1051→            <div className="flex justify-end">
+  1052→              <button
+  1053→                type="button"
+  1054→                onClick={handleSyncCheck}
+  1055→                className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#121824] text-[11px] text-slate-200 hover:border-sky-500/50 flex items-center gap-1"
+  1056→              >
+  1057→                <RefreshCw className="w-3 h-3 text-sky-400" />
+  1058→                <span>SYNC CHECK</span>
+  1059→              </button>
+  1060→            </div>
+  1061→          </div>
+  1062→        </div>
+  1063→      </div>
+  1064→    </div>
+  1065→  );
+  1066→};
+  1067→

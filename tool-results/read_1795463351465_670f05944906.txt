@@ -1,0 +1,702 @@
+     1→     1→/**
+     2→     2→ * UNIVERSAL DIGITAL AUDIO CONSOLE — Web Audio Engine
+     3→     3→ *
+     4→     4→ * One engine. One authoritative runtime graph. Real DSP.
+     5→     5→ *
+     6→     6→ * Signal flow (per channel):
+     7→     7→ *   source → srcGain → trim → polarity → delay → HPF → LPF
+     8→     8→ *   → [31-band GEQ instance (rack-assigned, shareable across paths)]
+     9→     9→ *   → PEQ (4 biquads) → compressor → fader → pan
+    10→    10→ *   → MAIN bus send + AUX1..4 sends (post-fader)
+    11→    11→ *
+    12→    12→ * MAIN bus:  input → [GEQ] → fader → output → master GEQ (31-band)
+    13→    13→ *            → limiter → main out (full-range) ─┬→ analyser / record
+    14→    14→ *                                                ├→ monitor (selectable)
+    15→    15→ *                                                └→ crossover split (bands)
+    16→    16→ * AUX buses: input → [GEQ] → fader → output
+    17→    17→ */
+    18→    18→import {
+    19→    19→  dbToGain,
+    20→    20→  clamp,
+    21→    21→  renderPinkNoise,
+    22→    22→  renderWhiteNoise,
+    23→    23→  renderSweep,
+    24→    24→  analysePcmBlock,
+    25→    25→  crossoverSpecs,
+    26→    26→  type SlopeDb,
+    27→    27→} from "./dsp";
+    28→    28→import {
+    29→    29→  createGeqRuntime,
+    30→    30→  applyGeqBands,
+    31→    31→  setGeqBypass,
+    32→    32→  type GeqRuntime,
+    33→    33→} from "./geq31";
+    34→    34→
+    35→    35→// ---------------------------------------------------------------------------
+    36→    36→// Public types (mirrored by the Zustand store)
+    37→    37→// ---------------------------------------------------------------------------
+    38→    38→/**
+    39→    39→ * Channel input source types.
+    40→    40→ *  open  — unassigned: no source node, channel inactive (production default)
+    41→    41→ *  live  — a real hardware input (microphone / line) captured via getUserMedia
+    42→    42→ *  pink / white / sine / sweep — user-assigned test generators
+    43→    43→ *  file  — user-loaded decoded audio playback
+    44→    44→ */
+    45→    45→export type SourceType = "open" | "live" | "pink" | "white" | "sine" | "sweep" | "file";
+    46→    46→
+    47→    47→export interface InputDeviceInfo {
+    48→    48→  deviceId: string;
+    49→    49→  label: string;
+    50→    50→  default: boolean;
+    51→    51→}
+    52→    52→
+    53→    53→export interface OutputDeviceInfo {
+    54→    54→  deviceId: string;
+    55→    55→  label: string;
+    56→    56→  default: boolean;
+    57→    57→}
+    58→    58→
+    59→    59→/** Hardware assignment state for one logical output (subset of the store's OutputCfg) */
+    60→    60→export interface OutputHardwareCfg {
+    61→    61→  id: string;
+    62→    62→  source: string; // MAIN | AUXn | BAND:i
+    63→    63→  gain: number;
+    64→    64→  mute: boolean;
+    65→    65→  delayMs: number;
+    66→    66→  invert: boolean;
+    67→    67→  hwDeviceId: string | null;
+    68→    68→}
+    69→    69→
+    70→    70→export interface PeqBandState {
+    71→    71→  on: boolean;
+    72→    72→  type: "peaking" | "lowshelf" | "highshelf" | "notch" | "lowpass" | "highpass";
+    73→    73→  freq: number;
+    74→    74→  gain: number;
+    75→    75→  q: number;
+    76→    76→}
+    77→    77→
+    78→    78→export interface CompState {
+    79→    79→  on: boolean;
+    80→    80→  threshold: number;
+    81→    81→  ratio: number;
+    82→    82→  attack: number;
+    83→    83→  release: number;
+    84→    84→  knee: number;
+    85→    85→  makeup: number;
+    86→    86→}
+    87→    87→
+    88→    88→export interface ChannelParams {
+    89→    89→  id: string;
+    90→    90→  name: string;
+    91→    91→  source: SourceType;
+    92→    92→  sourceLevel: number; // dB
+    93→    93→  sineFreq: number;
+    94→    94→  hasFile: boolean;
+    95→    95→  /** live hardware input bound to this channel (null = unassigned/open) */
+    96→    96→  inputDeviceId: string | null;
+    97→    97→  /** device label at assignment time — drives the channel name */
+    98→    98→  inputLabel: string | null;
+    99→    99→  trim: number; // dB
+   100→   100→  polarity: boolean;
+   101→   101→  delayMs: number;
+   102→   102→  hpfOn: boolean;
+   103→   103→  hpfFreq: number;
+   104→   104→  lpfOn: boolean;
+   105→   105→  lpfFreq: number;
+   106→   106→  peqOn: boolean;
+   107→   107→  peqBands: PeqBandState[];
+   108→   108→  compOn: boolean;
+   109→   109→  comp: CompState;
+   110→   110→  geqInstanceId: string | null;
+   111→   111→  fader: number; // dB (-60..+10)
+   112→   112→  pan: number; // -1..1
+   113→   113→  mute: boolean;
+   114→   114→  solo: boolean;
+   115→   115→  sends: Record<string, number>; // busId → dB
+   116→   116→}
+   117→   117→
+   118→   118→export interface BusParams {
+   119→   119→  id: string; // MAIN | AUX1..AUX4
+   120→   120→  name: string;
+   121→   121→  fader: number;
+   122→   122→  mute: boolean;
+   123→   123→  geqInstanceId: string | null; // AUX buses only (MAIN uses the master GEQ)
+   124→   124→}
+   125→   125→
+   126→   126→export interface CrossoverParams {
+   127→   127→  enabled: boolean;
+   128→   128→  ways: 2 | 3 | 4;
+   129→   129→  points: number[]; // ways-1 crossover frequencies
+   130→   130→  slope: SlopeDb;
+   131→   131→  bandGains: number[]; // dB per band
+   132→   132→  bandPolarity: boolean[];
+   133→   133→  bandDelays: number[]; // ms
+   134→   134→}
+   135→   135→
+   136→   136→export interface MasterParams {
+   137→   137→  monitorSource: string; // MAIN | AUXn | BAND:i
+   138→   138→  limiterOn: boolean;
+   139→   139→  limiterCeiling: number; // dB
+   140→   140→  outGain: number; // dB
+   141→   141→  masterGeqId: string;
+   142→   142→}
+   143→   143→
+   144→   144→export interface EngineSnapshot {
+   145→   145→  channels: ChannelParams[];
+   146→   146→  buses: BusParams[];
+   147→   147→  geqInstances: Array<{ id: string; bands: number[]; bypass: boolean; range: number }>;
+   148→   148→  crossover: CrossoverParams;
+   149→   149→  master: MasterParams;
+   150→   150→  /** logical output hardware assignments (optional — synced when present) */
+   151→   151→  outputs?: OutputHardwareCfg[];
+   152→   152→}
+   153→   153→
+   154→   154→// ---------------------------------------------------------------------------
+   155→   155→// Runtime records
+   156→   156→// ---------------------------------------------------------------------------
+   157→   157→interface SourceRt {
+   158→   158→  node: AudioNode;
+   159→   159→  type: SourceType;
+   160→   160→  stop: () => void;
+   161→   161→}
+   162→   162→
+   163→   163→interface ChannelRt {
+   164→   164→  id: string;
+   165→   165→  source: SourceRt | null;
+   166→   166→  srcGain: GainNode;
+   167→   167→  trim: GainNode;
+   168→   168→  pol: GainNode;
+   169→   169→  delay: DelayNode;
+   170→   170→  hpf: BiquadFilterNode;
+   171→   171→  lpf: BiquadFilterNode;
+   172→   172→  preGeq: GainNode;
+   173→   173→  postGeq: GainNode;
+   174→   174→  peq: BiquadFilterNode[];
+   175→   175→  compIn: GainNode;
+   176→   176→  compWet: GainNode;
+   177→   177→  compDry: GainNode;
+   178→   178→  comp: DynamicsCompressorNode;
+   179→   179→  compOn: boolean;
+   180→   180→  makeup: GainNode;
+   181→   181→  fader: GainNode;
+   182→   182→  panner: StereoPannerNode;
+   183→   183→  analyser: AnalyserNode;
+   184→   184→  sends: Map<string, GainNode>; // AUX sends (post-fader)
+   185→   185→  fileBuffer: AudioBuffer | null;
+   186→   186→  /** persistent hardware input tap (live source) */
+   187→   187→  streamNode: MediaStreamAudioSourceNode | null;
+   188→   188→  streamDeviceId: string | null;
+   189→   189→  pcm: Float32Array<ArrayBuffer>;
+   190→   190→}
+   191→   191→
+   192→   192→interface BusRt {
+   193→   193→  id: string;
+   194→   194→  input: GainNode;
+   195→   195→  preGeq: GainNode;
+   196→   196→  postGeq: GainNode;
+   197→   197→  fader: GainNode;
+   198→   198→  analyser: AnalyserNode;
+   199→   199→  output: GainNode;
+   200→   200→  pcm: Float32Array<ArrayBuffer>;
+   201→   201→}
+   202→   202→
+   203→   203→interface BandRt {
+   204→   204→  input: GainNode;
+   205→   205→  filters: BiquadFilterNode[];
+   206→   206→  gain: GainNode;
+   207→   207→  pol: GainNode;
+   208→   208→  delay: DelayNode;
+   209→   209→  analyser: AnalyserNode;
+   210→   210→  output: GainNode;
+   211→   211→  pcm: Float32Array<ArrayBuffer>;
+   212→   212→}
+   213→   213→
+   214→   214→/**
+   215→   215→ * Logical output hardware feed runtime.
+   216→   216→ * Web Audio nodes cannot cross AudioContexts, so each assigned endpoint gets
+   217→   217→ * its own playback AudioContext fed through a MediaStream bridge from the
+   218→   218→ * main context: source → gain → delay → polarity → streamDest ⇒ outCtx.
+   219→   219→ */
+   220→   220→interface OutputRt {
+   221→   221→  id: string;
+   222→   222→  sourceId: string;
+   223→   223→  sourceNode: AudioNode | null;
+   224→   224→  srcTap: GainNode;
+   225→   225→  gain: GainNode; // dB + mute (0 when muted)
+   226→   226→  delay: DelayNode;
+   227→   227→  pol: GainNode; // -1 when inverted
+   228→   228→  streamDest: MediaStreamAudioDestinationNode;
+   229→   229→  outCtx: AudioContext | null; // playback context pinned to the endpoint
+   230→   230→  deviceId: string | null;
+   231→   231→}
+   232→   232→
+   233→   233→export interface EngineStats {
+   234→   234→  sampleRate: number;
+   235→   235→  baseLatencyMs: number | null;
+   236→   236→  outputLatencyMs: number | null;
+   237→   237→  state: string;
+   238→   238→  nodeCount: number;
+   239→   239→  xruns: number;
+   240→   240→  callbackTotal: number;
+   241→   241→  stabilityPct: number | null;
+   242→   242→}
+   243→   243→
+   244→   244→export interface LevelSample {
+   245→   245→  peak: number;
+   246→   246→  rms: number;
+   247→   247→}
+   248→   248→
+   249→   249→const CPU_PROBE_CODE = `
+   250→   250→class CpuProbeProcessor extends AudioWorkletProcessor {
+   251→   251→  constructor() {
+   252→   252→    super();
+   253→   253→    this.last = -1;
+   254→   254→    this.late = 0;
+   255→   255→    this.total = 0;
+   256→   256→    this.period = 128 / sampleRate;
+   257→   257→  }
+   258→   258→  process(_inputs, _outputs) {
+   259→   259→    const now = currentTime;
+   260→   260→    if (this.last >= 0) {
+   261→   261→      const delta = now - this.last;
+   262→   262→      this.total++;
+   263→   263→      if (delta > this.period * 1.75) this.late++;
+   264→   264→      if (this.total % 200 === 0) {
+   265→   265→        this.port.postMessage({ late: this.late, total: this.total });
+   266→   266→      }
+   267→   267→    }
+   268→   268→    this.last = now;
+   269→   269→    return true;
+   270→   270→  }
+   271→   271→}
+   272→   272→registerProcessor('cpu-probe', CpuProbeProcessor);
+   273→   273→`;
+   274→   274→
+   275→   275→/**
+   276→   276→ * OBS TAP — gates the post-limiter master mix out of the audio thread.
+   277→   277→ * Enabled only while the operator arms the OBS bridge feed; posts Float32
+   278→   278→ * interleaved chunks to the main thread for WebSocket transport.
+   279→   279→ */
+   280→   280→const OBS_TAP_CODE = `
+   281→   281→class ObsTapProcessor extends AudioWorkletProcessor {
+   282→   282→  constructor() {
+   283→   283→    super();
+   284→   284→    this.enabled = false;
+   285→   285→    this.port.onmessage = (e) => {
+   286→   286→      if (e.data && e.data.type === 'enable') this.enabled = !!e.data.value;
+   287→   287→    };
+   288→   288→  }
+   289→   289→  process(inputs) {
+   290→   290→    if (!this.enabled) return true;
+   291→   291→    const input = inputs[0];
+   292→   292→    if (!input || input.length === 0 || !input[0] || input[0].length === 0) return true;
+   293→   293→    const chs = input.length;
+   294→   294→    const len = input[0].length;
+   295→   295→    const out = new Float32Array(len * chs);
+   296→   296→    for (let i = 0; i < len; i++) {
+   297→   297→      for (let c = 0; c < chs; c++) out[i * chs + c] = input[c][i];
+   298→   298→    }
+   299→   299→    this.port.postMessage(out, [out.buffer]);
+   300→   300→    return true;
+   301→   301→  }
+   302→   302→}
+   303→   303→registerProcessor('obs-tap', ObsTapProcessor);
+   304→   304→`;
+   305→   305→
+   306→   306→// ---------------------------------------------------------------------------
+   307→   307→// Engine
+   308→   308→// ---------------------------------------------------------------------------
+   309→   309→export class AudioEngine {
+   310→   310→  ctx: AudioContext | null = null;
+   311→   311→  private started = false;
+   312→   312→
+   313→   313→  private channels = new Map<string, ChannelRt>();
+   314→   314→  private buses = new Map<string, BusRt>();
+   315→   315→  private rack = new Map<string, GeqRuntime>();
+   316→   316→  private bands: BandRt[] = [];
+   317→   317→  private outputRts = new Map<string, OutputRt>();
+   318→   318→  private nodeCount = 0;
+   319→   319→
+   320→   320→  // master chain (built in start())
+   321→   321→  private masterPreGeq: GainNode | null = null;
+   322→   322→  private masterPostGeq: GainNode | null = null;
+   323→   323→  private limiterIn: GainNode | null = null;
+   324→   324→  private limiterWet: GainNode | null = null;
+   325→   325→  private limiterDry: GainNode | null = null;
+   326→   326→  private limiter: DynamicsCompressorNode | null = null;
+   327→   327→  private mainOut: GainNode | null = null;
+   328→   328→  private xoverFeed: GainNode | null = null;
+   329→   329→  private monitorGain: GainNode | null = null;
+   330→   330→  private monitorSelectId = "MAIN";
+   331→   331→  private monitorSelectNode: AudioNode | null = null;
+   332→   332→  /** explicit output endpoint the monitor bus is routed to (null = system default) */
+   333→   333→  activeSinkId: string | null = null;
+   334→   334→
+   335→   335→  // analysis
+   336→   336→  masterAnalyser: AnalyserNode | null = null; // post main-out (sum)
+   337→   337→  masterAnalyserL: AnalyserNode | null = null; // left channel tap
+   338→   338→  masterAnalyserR: AnalyserNode | null = null; // right channel tap
+   339→   339→  preEqAnalyser: AnalyserNode | null = null; // pre master-GEQ
+   340→   340→  private masterPcm = new Float32Array(2048);
+   341→   341→  private masterPcmL = new Float32Array(1024);
+   342→   342→  private masterPcmR = new Float32Array(1024);
+   343→   343→
+   344→   344→  // buffers
+   345→   345→  private pinkBuf: AudioBuffer | null = null;
+   346→   346→  private whiteBuf: AudioBuffer | null = null;
+   347→   347→  private sweepBuf: AudioBuffer | null = null;
+   348→   348→
+   349→   349→  // live hardware input streams, shared per device across channels
+   350→   350→  private inputStreams = new Map<string, MediaStream>();
+   351→   351→
+   352→   352→  // telemetry
+   353→   353→  private probe: AudioWorkletNode | null = null;
+   354→   354→  private xruns = 0;
+   355→   355→  private callbackTotal = 0;
+   356→   356→
+   357→   357→  // recording
+   358→   358→  private recDest: MediaStreamAudioDestinationNode | null = null;
+   359→   359→  private recorder: MediaRecorder | null = null;
+   360→   360→  private recChunks: Blob[] = [];
+   361→   361→
+   362→   362→  // OBS bridge tap (post-limiter master mix)
+   363→   363→  private obsTap: AudioWorkletNode | null = null;
+   364→   364→  obsTapEnabled = false;
+   365→   365→  /** main-thread sink for interleaved Float32 chunks of the processed master mix */
+   366→   366→  onObsChunk: ((chunk: Float32Array) => void) | null = null;
+   367→   367→
+   368→   368→  // events
+   369→   369→  onLog: ((level: "info" | "warn" | "error", msg: string) => void) | null = null;
+   370→   370→
+   371→   371→  get isStarted(): boolean {
+   372→   372→    return this.started && this.ctx !== null;
+   373→   373→  }
+   374→   374→
+   375→   375→  private log(level: "info" | "warn" | "error", msg: string) {
+   376→   376→    this.onLog?.(level, msg);
+   377→   377→  }
+   378→   378→
+   379→   379→  // -- node factories (count every real node for honest telemetry) -----------
+   380→   380→  private g(): GainNode {
+   381→   381→    this.nodeCount++;
+   382→   382→    return this.ctx!.createGain();
+   383→   383→  }
+   384→   384→  private bq(type: BiquadFilterType): BiquadFilterNode {
+   385→   385→    this.nodeCount++;
+   386→   386→    const n = this.ctx!.createBiquadFilter();
+   387→   387→    n.type = type;
+   388→   388→    return n;
+   389→   389→  }
+   390→   390→  private an(fft = 512): AnalyserNode {
+   391→   391→    this.nodeCount++;
+   392→   392→    const n = this.ctx!.createAnalyser();
+   393→   393→    n.fftSize = fft;
+   394→   394→    n.smoothingTimeConstant = 0.55;
+   395→   395→    return n;
+   396→   396→  }
+   397→   397→
+   398→   398→  // ---------------------------------------------------------------------------
+   399→   399→  // Lifecycle
+   400→   400→  // ---------------------------------------------------------------------------
+   401→   401→  async start(): Promise<void> {
+   402→   402→    if (this.started) return;
+   403→   403→    const ctx = new AudioContext({ latencyHint: "interactive" });
+   404→   404→    this.ctx = ctx;
+   405→   405→    await ctx.resume();
+   406→   406→
+   407→   407→    this.pinkBuf = renderPinkNoise(ctx);
+   408→   408→    this.whiteBuf = renderWhiteNoise(ctx);
+   409→   409→    this.sweepBuf = renderSweep(ctx);
+   410→   410→
+   411→   411→    // ---- master chain ----
+   412→   412→    this.masterPreGeq = this.g(); // fed by MAIN bus output
+   413→   413→    this.masterPostGeq = this.g();
+   414→   414→    this.masterPreGeq.connect(this.masterPostGeq); // direct until a GEQ is assigned
+   415→   415→    this.preEqAnalyser = this.an(4096);
+   416→   416→    this.masterPreGeq.connect(this.preEqAnalyser);
+   417→   417→
+   418→   418→    this.limiterIn = this.g();
+   419→   419→    this.limiterWet = this.g();
+   420→   420→    this.limiterDry = this.g();
+   421→   421→    this.limiter = ctx.createDynamicsCompressor();
+   422→   422→    this.nodeCount++;
+   423→   423→    this.mainOut = this.g();
+   424→   424→    this.xoverFeed = this.g();
+   425→   425→
+   426→   426→    this.masterPostGeq.connect(this.limiterIn);
+   427→   427→    this.limiterIn.connect(this.limiterWet);
+   428→   428→    this.limiterIn.connect(this.limiterDry);
+   429→   429→    this.limiterWet.connect(this.limiter);
+   430→   430→    this.limiterDry.connect(this.limiter);
+   431→   431→    this.limiter.connect(this.mainOut);
+   432→   432→
+   433→   433→    this.masterAnalyser = this.an(8192);
+   434→   434→    this.mainOut.connect(this.masterAnalyser);
+   435→   435→    this.mainOut.connect(this.xoverFeed);
+   436→   436→
+   437→   437→    // true L/R output metering (post main-out channel splitter)
+   438→   438→    const splitter = ctx.createChannelSplitter(2);
+   439→   439→    this.nodeCount++;
+   440→   440→    this.masterAnalyserL = this.an(1024);
+   441→   441→    this.masterAnalyserR = this.an(1024);
+   442→   442→    this.mainOut.connect(splitter);
+   443→   443→    splitter.connect(this.masterAnalyserL, 0);
+   444→   444→    splitter.connect(this.masterAnalyserR, 1);
+   445→   445→
+   446→   446→    // ---- buses ----
+   447→   447→    for (const id of ["MAIN", "AUX1", "AUX2", "AUX3", "AUX4"]) this.createBus(id);
+   448→   448→
+   449→   449→    // ---- monitor path ----
+   450→   450→    this.monitorGain = this.g();
+   451→   451→    this.monitorGain.gain.value = 0.9;
+   452→   452→    this.monitorGain.connect(ctx.destination);
+   453→   453→    this.setMonitorSource("MAIN", true);
+   454→   454→
+   455→   455→    // ---- record tap ----
+   456→   456→    this.recDest = ctx.createMediaStreamDestination();
+   457→   457→    this.mainOut.connect(this.recDest);
+   458→   458→
+   459→   459→    // ---- CPU telemetry worklet (best effort) ----
+   460→   460→    try {
+   461→   461→      const url = URL.createObjectURL(new Blob([CPU_PROBE_CODE], { type: "text/javascript" }));
+   462→   462→      await ctx.audioWorklet.addModule(url);
+   463→   463→      URL.revokeObjectURL(url);
+   464→   464→      this.probe = new AudioWorkletNode(ctx, "cpu-probe");
+   465→   465→      this.nodeCount++;
+   466→   466→      this.probe.port.onmessage = (e) => {
+   467→   467→        const d = e.data as { late: number; total: number };
+   468→   468→        this.xruns = d.late;
+   469→   469→        this.callbackTotal = d.total;
+   470→   470→      };
+   471→   471→      const silent = this.g();
+   472→   472→      silent.gain.value = 0;
+   473→   473→      silent.connect(this.probe);
+   474→   474→      this.probe.connect(ctx.destination);
+   475→   475→    } catch {
+   476→   476→      this.log("warn", "Audio telemetry worklet unavailable — stability meter disabled");
+   477→   477→    }
+   478→   478→
+   479→   479→    // ---- OBS bridge tap (post-limiter master mix, operator-gated) ----
+   480→   480→    try {
+   481→   481→      const tapUrl = URL.createObjectURL(new Blob([OBS_TAP_CODE], { type: "text/javascript" }));
+   482→   482→      await ctx.audioWorklet.addModule(tapUrl);
+   483→   483→      URL.revokeObjectURL(tapUrl);
+   484→   484→      this.obsTap = new AudioWorkletNode(ctx, "obs-tap");
+   485→   485→      this.nodeCount++;
+   486→   486→      this.obsTap.port.onmessage = (e) => {
+   487→   487→        if (this.obsTapEnabled && this.onObsChunk) this.onObsChunk(e.data as Float32Array);
+   488→   488→      };
+   489→   489→      if (this.mainOut) this.mainOut.connect(this.obsTap);
+   490→   490→      this.obsTapEnabled = false;
+   491→   491→    } catch {
+   492→   492→      this.log("warn", "OBS bridge tap unavailable — browser-source and Media-Source delivery disabled");
+   493→   493→    }
+   494→   494→
+   495→   495→    this.started = true;
+   496→   496→    this.log(
+   497→   497→      "info",
+   498→   498→      `Audio engine started — ${ctx.sampleRate} Hz, base latency ${((ctx.baseLatency ?? 0) * 1000).toFixed(1)} ms`
+   499→   499→    );
+   500→   500→  }
+   501→   501→
+   502→   502→  stop(): void {
+   503→   503→    if (!this.ctx) return;
+   504→   504→    if (this.recorder?.state === "recording") void this.recorder.stop();
+   505→   505→    void this.ctx.close();
+   506→   506→    this.ctx = null;
+   507→   507→    this.started = false;
+   508→   508→    this.activeSinkId = null;
+   509→   509→    this.channels.clear();
+   510→   510→    this.buses.clear();
+   511→   511→    this.rack.clear();
+   512→   512→    this.bands = [];
+   513→   513→    for (const rt of this.outputRts.values()) this.teardownOutputRt(rt);
+   514→   514→    this.outputRts.clear();
+   515→   515→    this.nodeCount = 0;
+   516→   516→    this.probe = null;
+   517→   517→    this.obsTap = null;
+   518→   518→    this.obsTapEnabled = false;
+   519→   519→    this.onObsChunk = null;
+   520→   520→    this.log("info", "Audio engine stopped");
+   521→   521→  }
+   522→   522→
+   523→   523→  // ---------------------------------------------------------------------------
+   524→   524→  // Buses
+   525→   525→  // ---------------------------------------------------------------------------
+   526→   526→  private createBus(id: string): BusRt {
+   527→   527→    const ctx = this.ctx!;
+   528→   528→    const input = this.g();
+   529→   529→    const preGeq = this.g();
+   530→   530→    const postGeq = this.g();
+   531→   531→    const fader = this.g();
+   532→   532→    const analyser = this.an(1024);
+   533→   533→    const output = this.g();
+   534→   534→    input.connect(preGeq);
+   535→   535→    preGeq.connect(postGeq);
+   536→   536→    postGeq.connect(fader);
+   537→   537→    fader.connect(analyser);
+   538→   538→    fader.connect(output);
+   539→   539→    if (id === "MAIN" && this.masterPreGeq) output.connect(this.masterPreGeq);
+   540→   540→    const rt: BusRt = { id, input, preGeq, postGeq, fader, analyser, output, pcm: new Float32Array(1024) };
+   541→   541→    this.buses.set(id, rt);
+   542→   542→    return rt;
+   543→   543→  }
+   544→   544→
+   545→   545→  getBusInput(id: string): GainNode | null {
+   546→   546→    return this.buses.get(id)?.input ?? null;
+   547→   547→  }
+   548→   548→
+   549→   549→  // ---------------------------------------------------------------------------
+   550→   550→  // Channels
+   551→   551→  // ---------------------------------------------------------------------------
+   552→   552→  addChannel(p: ChannelParams): void {
+   553→   553→    if (!this.ctx || this.channels.has(p.id)) return;
+   554→   554→    const ctx = this.ctx;
+   555→   555→
+   556→   556→    const srcGain = this.g();
+   557→   557→    const trim = this.g();
+   558→   558→    const pol = this.g();
+   559→   559→    const delay = ctx.createDelay(0.5);
+   560→   560→    this.nodeCount++;
+   561→   561→    const hpf = this.bq("highpass");
+   562→   562→    hpf.frequency.value = 5;
+   563→   563→    hpf.Q.value = 0.707;
+   564→   564→    const lpf = this.bq("lowpass");
+   565→   565→    lpf.frequency.value = 21000;
+   566→   566→    lpf.Q.value = 0.707;
+   567→   567→    const preGeq = this.g();
+   568→   568→    const postGeq = this.g();
+   569→   569→    preGeq.connect(postGeq);
+   570→   570→
+   571→   571→    const peq: BiquadFilterNode[] = [];
+   572→   572→    let node: AudioNode = postGeq;
+   573→   573→    for (let i = 0; i < 4; i++) {
+   574→   574→      const b = this.bq("peaking");
+   575→   575→      b.frequency.value = [100, 400, 1600, 6300][i];
+   576→   576→      b.Q.value = 1;
+   577→   577→      b.gain.value = 0;
+   578→   578→      node.connect(b);
+   579→   579→      node = b;
+   580→   580→      peq.push(b);
+   581→   581→    }
+   582→   582→
+   583→   583→    const compIn = this.g();
+   584→   584→    const compWet = this.g();
+   585→   585→    const compDry = this.g();
+   586→   586→    const comp = ctx.createDynamicsCompressor();
+   587→   587→    this.nodeCount++;
+   588→   588→    const makeup = this.g();
+   589→   589→    node.connect(compIn);
+   590→   590→    compIn.connect(compWet);
+   591→   591→    compIn.connect(compDry);
+   592→   592→    compWet.connect(comp);
+   593→   593→    compDry.connect(makeup);
+   594→   594→    comp.connect(makeup);
+   595→   595→
+   596→   596→    const fader = this.g();
+   597→   597→    const panner = ctx.createStereoPanner();
+   598→   598→    this.nodeCount++;
+   599→   599→    const analyser = this.an(512);
+   600→   600→    makeup.connect(fader);
+   601→   601→    fader.connect(panner);
+   602→   602→    fader.connect(analyser);
+   603→   603→    panner.connect(analyser);
+   604→   604→
+   605→   605→    const sends = new Map<string, GainNode>();
+   606→   606→    const mainIn = this.buses.get("MAIN")?.input;
+   607→   607→    if (mainIn) panner.connect(mainIn);
+   608→   608→
+   609→   609→    srcGain.connect(trim);
+   610→   610→    trim.connect(pol);
+   611→   611→    pol.connect(delay);
+   612→   612→    delay.connect(hpf);
+   613→   613→    hpf.connect(lpf);
+   614→   614→    lpf.connect(preGeq);
+   615→   615→
+   616→   616→    const rt: ChannelRt = {
+   617→   617→      id: p.id,
+   618→   618→      source: null,
+   619→   619→      streamNode: null,
+   620→   620→      streamDeviceId: null,
+   621→   621→      srcGain,
+   622→   622→      trim,
+   623→   623→      pol,
+   624→   624→      delay,
+   625→   625→      hpf,
+   626→   626→      lpf,
+   627→   627→      preGeq,
+   628→   628→      postGeq,
+   629→   629→      peq,
+   630→   630→      compIn,
+   631→   631→      compWet,
+   632→   632→      compDry,
+   633→   633→      comp,
+   634→   634→      compOn: false,
+   635→   635→      makeup,
+   636→   636→      fader,
+   637→   637→      panner,
+   638→   638→      analyser,
+   639→   639→      sends,
+   640→   640→      fileBuffer: null,
+   641→   641→      pcm: new Float32Array(512),
+   642→   642→    };
+   643→   643→    this.channels.set(p.id, rt);
+   644→   644→    this.applyChannel(p);
+   645→   645→    this.log("info", `Channel online: ${p.name}`);
+   646→   646→  }
+   647→   647→
+   648→   648→  removeChannel(id: string): void {
+   649→   649→    const rt = this.channels.get(id);
+   650→   650→    if (!rt) return;
+   651→   651→    this.stopSource(id);
+   652→   652→    this.closeLiveInput(id);
+   653→   653→    try {
+   654→   654→      rt.srcGain.disconnect();
+   655→   655→      rt.panner.disconnect();
+   656→   656→      rt.fader.disconnect();
+   657→   657→    } catch {
+   658→   658→      /* noop */
+   659→   659→    }
+   660→   660→    this.channels.delete(id);
+   661→   661→    this.nodeCount = Math.max(0, this.nodeCount - 20);
+   662→   662→    this.log("info", `Channel offline: ${id}`);
+   663→   663→  }
+   664→   664→
+   665→   665→  /** Apply full channel params. Called on every parameter change (diffed). */
+   666→   666→  applyChannel(p: ChannelParams, soloActive = false): void {
+   667→   667→    const rt = this.channels.get(p.id);
+   668→   668→    if (!rt || !this.ctx) return;
+   669→   669→    const t = this.ctx.currentTime;
+   670→   670→    const set = (param: AudioParam, v: number, tc = 0.02) => param.setTargetAtTime(v, t, tc);
+   671→   671→
+   672→   672→    // source assignment — "open" means unassigned: no source node, inactive
+   673→   673→    if (p.source !== "live" && rt.streamNode) this.closeLiveInput(p.id);
+   674→   674→    if (p.source === "open") {
+   675→   675→      this.stopSource(p.id);
+   676→   676→    } else if (!rt.source || rt.source.type !== p.source) {
+   677→   677→      this.startSource(p.id, p.source, p.sineFreq, p.sourceLevel);
+   678→   678→    } else if (p.source === "sine") {
+   679→   679→      const osc = rt.source.node as OscillatorNode;
+   680→   680→      osc.frequency?.setTargetAtTime(p.sineFreq, t, 0.02);
+   681→   681→    }
+   682→   682→    const inactive =
+   683→   683→      p.source === "open" ||
+   684→   684→      (p.source === "file" && !rt.fileBuffer) ||
+   685→   685→      (p.source === "live" && !rt.streamNode);
+   686→   686→    set(rt.srcGain.gain, inactive ? 0 : dbToGain(p.sourceLevel));
+   687→   687→
+   688→   688→    set(rt.trim.gain, dbToGain(p.trim));
+   689→   689→    set(rt.pol.gain, p.polarity ? -1 : 1);
+   690→   690→    set(rt.delay.delayTime, p.delayMs / 1000, 0.05);
+   691→   691→    set(rt.hpf.frequency, p.hpfOn ? p.hpfFreq : 5, 0.03);
+   692→   692→    set(rt.lpf.frequency, p.lpfOn ? p.lpfFreq : 21000, 0.03);
+   693→   693→
+   694→   694→    // PEQ
+   695→   695→    for (let i = 0; i < 4; i++) {
+   696→   696→      const b = rt.peq[i];
+   697→   697→      const st = p.peqBands[i];
+   698→   698→      if (!st) continue;
+   699→   699→      const transparent =
+   700→   700→        !p.peqOn ||
+
+[showing lines 1-700 of 1635; use offset=701 with limit to continue reading]

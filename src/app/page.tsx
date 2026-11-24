@@ -1,0 +1,44 @@
+import { headers } from "next/headers";
+import AppGate from "@/components/AppGate";
+
+/**
+ * Route shell — the initial front-end mode is resolved EXACTLY at the server
+ * (search params + user-agent), so each device paints its correct first frame:
+ *   /                → frame + startup boot screen (desktop)
+ *                      or the PHONE REMOTE surface (phones auto-detect)
+ *   /?console=1      → the console surface itself (hydration splash only)
+ *   /?remote=1       → the phone remote control surface (forced)
+ *   /?desktop=1      → the full console even on a phone
+ *   /?obs-source=1   → the invisible OBS renderer (never a visible splash)
+ */
+export default async function Home({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const params = await searchParams;
+  const pick = (key: string) => {
+    const v = params[key];
+    return Array.isArray(v) ? v[0] : v;
+  };
+
+  // phone first-paint — server-side user-agent sniff (the client refines it
+  // with pointer/viewport heuristics after hydration)
+  const h = await headers();
+  const ua = (h.get("user-agent") ?? "").toLowerCase();
+  const uaPhone = /android|iphone|ipod|mobile|windows phone/.test(ua) && !/ipad|tablet/.test(ua);
+
+  const initialMode: "frame" | "console" | "obs" | "remote" =
+    pick("obs-source") === "1"
+      ? "obs"
+      : pick("console") === "1"
+        ? "console"
+        : pick("remote") === "1"
+          ? "remote"
+          : pick("desktop") === "1"
+            ? "frame"
+            : uaPhone
+              ? "remote"
+              : "frame";
+  return <AppGate initialMode={initialMode} />;
+}

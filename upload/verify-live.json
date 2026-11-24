@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "1) **No PREAMP / UNIVERSAL INPUT STAGE panel.** Between the header and where channel strips would be, there is only an empty status panel reading \"PREAMP STANDING BY — NO CHANNELS\" — no slider, meter, knobs, switches, readouts, chips, or input-select rail are present, because no channels exist yet.\n\n2) **Channel strips are not visible** — the strip area shows the empty-state message \"NO CHANNELS ON THIS BANK\" (\"Live inputs are patched automatically when the engine starts — or add an open channel and assign an input from the Channel workspace\"). The **MASTER SECTION is fully visible** on the right, including tabs MAIN MIX / AUX BUSES, a main fader with dB meter (readout 0.0), AUX1–AUX4 bus strips, a MUTE button, and a MASTER LIMITER block (ON toggle, OUT GAIN -6.0, CEILING -2.0, OUTPUT LATENCY \"engine off\" chip). Nothing appears cut off at the bottom; the bottom action bar (MUTE ALL, MONITOR MUTE, CLEAR SOLO, FLAT MAIN EQ) is fully visible, with a notification dot overlapping the \"MUTE ALL\" button's left edge.\n\n3) **No SIGNAL FLOW chips visible.**\n\n4) **Defects/overlaps:**\n- In the Master Section, the right-hand labels of the AUX strips are clipped — each shows \"MU…\" (likely \"MUTE\"), truncated by the panel's right edge.\n- An \"N\" avatar badge overlaps the MUTE ALL button in the bottom bar (by design or minor overlap).\n- No other truncation; the layout is a clean empty state.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1795512197,
+  "id": "202611241723082723b0347bba487f",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "202611241723082723b0347bba487f",
+  "usage": {
+    "completion_tokens": 358,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "prompt_tokens": 2055,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 2413
+  }
+}

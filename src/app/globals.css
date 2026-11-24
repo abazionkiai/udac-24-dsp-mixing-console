@@ -1,0 +1,479 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* ---- Fixed console screen ----------------------------------------------
+ * The console renders on a fixed design canvas — the document itself never
+ * scrolls (no up/down, no left/right) in either the outer frame shell or
+ * the embedded console surface. */
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+:root {
+  --radius: 0.625rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.488 0.243 264.376);
+  --chart-2: oklch(0.696 0.17 162.48);
+  --chart-3: oklch(0.769 0.188 70.08);
+  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-5: oklch(0.645 0.246 16.439);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+/* ===========================================================================
+   UNIVERSAL DIGITAL AUDIO CONSOLE — Professional Design System
+   Rack-module hardware language: near-black chassis · signal semaphore
+   (green active · cyan selected/bypassed · amber warning) · LED readouts
+   =========================================================================== */
+
+:root {
+  /* Chassis ramp (dark blue-grey, near-black) */
+  --console-bg: #0e1218;
+  --console-panel: #161c24;
+  --console-panel-2: #1b222c;
+  --console-panel-3: #232b36;
+  --console-inset: #0b1016;
+  --console-border: #2a323c;
+  --console-border-hi: #3c4753;
+  --console-text: #dfe6ee;
+  --console-text-dim: #97a3b0;
+  --console-text-faint: #5d6976;
+
+  /* Signal semaphore — the ONLY colors that carry meaning */
+  --sig-green: #52d935;          /* active / signal / readouts */
+  --sig-green-hi: #6ee84a;
+  --sig-green-dim: #2c8f1e;
+  --sig-green-glow: rgba(82, 217, 53, 0.38);
+  --sig-cyan: #35d6e0;           /* selected / bypassed / secondary meters / EQ curves */
+  --sig-cyan-dim: #1f8a94;
+  --sig-cyan-glow: rgba(53, 214, 224, 0.32);
+  --sig-warn: #f0912d;           /* warning / limit / hot */
+  --sig-warn-dim: #9c5c1a;
+  --sig-warn-glow: rgba(240, 145, 45, 0.34);
+
+  /* Legacy aliases remapped onto the semaphore */
+  --console-amber: var(--sig-green);
+  --console-amber-dim: var(--sig-green-dim);
+  --console-amber-glow: var(--sig-green-glow);
+  --console-green: var(--sig-green);
+  --console-green-dim: var(--sig-green-dim);
+  --console-red: #e5484d;
+  --console-orange: var(--sig-warn);
+  --console-yellow: #f5c518;
+  --console-teal: var(--sig-cyan);
+
+  /* Meter scale */
+  --meter-green: #52d935;
+  --meter-yellow: #f5c518;
+  --meter-red: #e5484d;
+}
+
+.console-root {
+  background:
+    radial-gradient(1200px 600px at 50% -10%, rgba(53, 214, 224, 0.025), transparent 60%),
+    var(--console-bg);
+  color: var(--console-text);
+  font-feature-settings: "tnum" 1, "lnum" 1;
+}
+
+/* ---- Rack modules (recessed hardware units) ---------------------------- */
+.module {
+  background: linear-gradient(180deg, var(--console-panel-2) 0%, var(--console-panel) 100%);
+  border: 1px solid var(--console-border);
+  border-radius: 10px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.035),
+    0 8px 18px rgba(0, 0, 0, 0.38);
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+}
+.module-head {
+  background: linear-gradient(180deg, #2b333e 0%, #212932 100%);
+  border-bottom: 1px solid var(--console-border);
+  border-radius: 9px 9px 0 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.module-sub {
+  background: #121820;
+  border-bottom: 1px solid var(--console-border);
+}
+/* LCD well — backlit instrument window */
+.well {
+  background: #0a0f15;
+  border: 1px solid #1d2530;
+  border-radius: 6px;
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.65);
+}
+
+/* ---- Status pills ------------------------------------------------------- */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 9999px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 3px 10px;
+  line-height: 1.3;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  cursor: default;
+  /* never bleed out of a module header — ellipsize instead of overlapping */
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pill > span {
+  flex-shrink: 0;
+}
+.pill-active {
+  background: linear-gradient(180deg, #5be83e 0%, #43c92c 100%);
+  color: #07140a;
+  border-color: #6ef14f;
+  box-shadow: 0 0 12px rgba(82, 217, 53, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.pill-bypassed {
+  background: rgba(53, 214, 224, 0.08);
+  color: var(--sig-cyan);
+  border-color: var(--sig-cyan-dim);
+  box-shadow: 0 0 8px rgba(53, 214, 224, 0.18);
+}
+.pill-warning {
+  background: rgba(240, 145, 45, 0.12);
+  color: var(--sig-warn);
+  border-color: var(--sig-warn-dim);
+  box-shadow: 0 0 8px var(--sig-warn-glow);
+}
+.pill-off {
+  background: rgba(139, 152, 165, 0.08);
+  color: var(--console-text-dim);
+  border-color: var(--console-border);
+}
+button.pill { cursor: pointer; }
+button.pill:hover { filter: brightness(1.15); }
+
+/* ---- Luminous numeric readouts ------------------------------------------ */
+.lcd-big {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--sig-green);
+  text-shadow: 0 0 14px var(--sig-green-glow), 0 0 3px rgba(82, 217, 53, 0.6);
+  font-weight: 600;
+}
+.lcd-unit {
+  font-size: 0.55em;
+  color: var(--console-text-dim);
+  text-shadow: none;
+  font-weight: 500;
+}
+
+/* ---- Bezel pushbuttons (physical system buttons) ------------------------ */
+.bezel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid #1a2028;
+  background: linear-gradient(180deg, #39424e 0%, #262d37 55%, #1d232c 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 -2px 4px rgba(0, 0, 0, 0.45),
+    0 2px 4px rgba(0, 0, 0, 0.4);
+  color: var(--console-text-dim);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color 100ms;
+}
+.bezel-btn:hover { color: var(--console-text); }
+.bezel-btn:active {
+  background: linear-gradient(180deg, #1d232c 0%, #262d37 100%);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+.bezel-btn.danger:hover { color: var(--console-red); }
+.bezel-btn.go:hover { color: var(--sig-green); }
+
+/* ---- Signal path connectors --------------------------------------------- */
+.sig-line {
+  stroke: var(--sig-green);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 4px var(--sig-green-glow));
+}
+.sig-node { fill: var(--sig-cyan); stroke: #0a0f15; stroke-width: 1; }
+
+/* ---- legacy aliases (kept for compatibility) ---------------------------- */
+.console-panel {
+  background: linear-gradient(180deg, var(--console-panel-2) 0%, var(--console-panel) 100%);
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+.console-panel-inset {
+  background: var(--console-inset);
+  border: 1px solid var(--console-border);
+  border-radius: 6px;
+  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+.console-surface {
+  background: var(--console-panel);
+  border: 1px solid var(--console-border);
+}
+.console-label {
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--console-text-dim);
+  font-weight: 600;
+}
+.console-num {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.console-num-lcd {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--sig-green);
+  text-shadow: 0 0 8px var(--sig-green-glow);
+  font-weight: 600;
+}
+.console-illuminated {
+  box-shadow:
+    inset 0 0 6px var(--sig-green-glow),
+    0 0 10px var(--sig-green-glow);
+}
+.console-knob-cap {
+  background:
+    radial-gradient(circle at 35% 28%, #414b58 0%, #262b34 55%, #1a1e25 100%);
+  border: 1px solid var(--console-border-hi);
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.45);
+}
+
+/* Custom scrollbars for dense lists */
+.console-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.console-scroll::-webkit-scrollbar-track { background: var(--console-inset); }
+.console-scroll::-webkit-scrollbar-thumb {
+  background: var(--console-border-hi);
+  border-radius: 4px;
+}
+.console-scroll::-webkit-scrollbar-thumb:hover { background: #4a5264; }
+
+/* Fader slot / rail grooves */
+.console-rail {
+  background: linear-gradient(90deg, #090c10, #11151c 45%, #090c10);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+
+/* LED dot */
+.console-led {
+  border-radius: 9999px;
+  box-shadow: inset 0 0 2px rgba(0, 0, 0, 0.6);
+}
+
+/* LCD numeric readout */
+.console-lcd {
+  background: #0a120d;
+  border: 1px solid #1f2a24;
+  color: var(--sig-green);
+  text-shadow: 0 0 6px rgba(82, 217, 53, 0.55);
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Panel header strip */
+.console-header {
+  background: linear-gradient(180deg, #232b36 0%, #181e27 100%);
+  border-bottom: 1px solid var(--console-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+/* Matrix cell */
+.console-cell {
+  border: 1px solid var(--console-border);
+  background: var(--console-inset);
+  transition: background 80ms linear, box-shadow 80ms linear;
+}
+.console-cell:hover { border-color: var(--console-border-hi); }
+.console-cell-on {
+  background: rgba(82, 217, 53, 0.22);
+  border-color: var(--sig-green);
+  box-shadow: inset 0 0 10px rgba(82, 217, 53, 0.35);
+  color: var(--sig-green-hi);
+}
+
+/* ---- Patch cables (digital patchbay) ---------------------------------- */
+.patch-cable-live {
+  stroke: var(--sig-green);
+  stroke-width: 2;
+  stroke-dasharray: 5 4;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 3px var(--sig-green-glow));
+  animation: cable-flow 0.8s linear infinite;
+}
+.patch-cable-dead {
+  stroke: #39424e;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+@keyframes cable-flow {
+  to { stroke-dashoffset: -9; }
+}
+/* fixed-path (non-patchable) mini cables — dimmer, slower */
+.patch-cable-fixed {
+  stroke: var(--sig-green-dim);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 3;
+  stroke-linecap: round;
+  animation: cable-flow 1.6s linear infinite;
+}
+/* EQ boost/cut directional fill (up/down indication) */
+.eq-fill-boost {
+  background: var(--sig-green);
+  box-shadow: 0 0 6px var(--sig-green-glow);
+}
+.eq-fill-cut {
+  background: var(--console-red);
+  box-shadow: 0 0 6px rgba(229, 72, 77, 0.4);
+}
+
+/* Selected channel strip — cyan edge-lit glow (sample semaphore) */
+.console-selected {
+  outline: 1px solid var(--sig-cyan);
+  box-shadow: 0 0 16px var(--sig-cyan-glow), inset 0 0 10px rgba(53, 214, 224, 0.06);
+}
+.strip-warn {
+  outline: 1px solid var(--sig-warn);
+  box-shadow: 0 0 16px var(--sig-warn-glow);
+}
+
+/* Subtle texture for panel realism */
+.console-texture {
+  background-image:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.012) 0px, rgba(255, 255, 255, 0.012) 1px, transparent 1px, transparent 3px);
+}
+
+@keyframes console-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+.console-blink {
+  animation: console-blink 1.1s steps(2, start) infinite;
+}

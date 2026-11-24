@@ -1,0 +1,60 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Universal Digital Audio Console — persistence schema
+// ---------------------------------------------------------------------------
+
+/// A full console snapshot: channels, buses, EQ rack, crossover, routing.
+model Scene {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  category    String   @default("user") // user | factory
+  isLocked    Boolean  @default(false)
+  graphRevision Int    @default(1)
+  /// Full serialized console state (JSON)
+  data        String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+/// A 31-band graphic EQ preset (31 gains in dB, JSON array)
+model EqPreset {
+  id          String   @id @default(cuid())
+  name        String
+  category    String   @default("user") // user | factory
+  description String?
+  /// +/- 12 or +/- 15 dB fader range
+  range       Int      @default(12)
+  /// JSON array of 31 band gains in dB
+  bands       String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+/// Persisted working session (autosave slot)
+model EngineSession {
+  id        String   @id @default("main")
+  name      String   @default("Default Session")
+  /// Full serialized console state (JSON)
+  state     String
+  revision  Int      @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/// System / engine event log entries (telemetry history)
+model SystemEvent {
+  id        String   @id @default(cuid())
+  level     String   @default("info") // info | warn | error
+  source    String   @default("engine")
+  message   String
+  createdAt DateTime @default(now())
+}
