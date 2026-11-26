@@ -25,7 +25,14 @@ import { useEffect, useRef, useState } from "react";
 const DESIGN_W = 1600;
 const DESIGN_H = 900;
 
-export default function FixedFrame({ onSurfaceReady }: { onSurfaceReady?: () => void }) {
+export default function FixedFrame({
+  onSurfaceReady,
+  forwardedParams = "",
+}: {
+  onSurfaceReady?: () => void;
+  /** machine deployment params (hub / lanip / webport) — carried into the iframe */
+  forwardedParams?: string;
+}) {
   const [scale, setScale] = useState<number | null>(null);
   const rafRef = useRef(0);
 
@@ -69,7 +76,7 @@ export default function FixedFrame({ onSurfaceReady }: { onSurfaceReady?: () => 
       >
         <iframe
           id="console-surface"
-          src="/?console=1"
+          src={`/?console=1${forwardedParams ? `&${forwardedParams}` : ""}`}
           title="UDAC console surface"
           width={DESIGN_W}
           height={DESIGN_H}

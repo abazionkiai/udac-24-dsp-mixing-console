@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="color-scheme" content="dark" />
+  <title>UDAC Remote</title>
+  <link rel="stylesheet" href="launcher.css" />
+</head>
+<body>
+  <header class="mast">
+    <div class="mark" aria-hidden="true">
+      <span class="bar" style="--h:38%"></span><span class="bar" style="--h:66%"></span><span class="bar" style="--h:96%"></span><span class="bar" style="--h:66%"></span><span class="bar" style="--h:38%"></span>
+    </div>
+    <div class="mast-text">
+      <h1>UDAC REMOTE</h1>
+      <p>LIVE CONTROL SURFACE · SECURE PAIRING</p>
+    </div>
+    <div class="link-led" id="statusLed" title="Hub link state"></div>
+  </header>
+
+  <main>
+    <section class="card connect-card">
+      <div class="card-head">
+        <span>CONNECT TO YOUR CONSOLE</span>
+        <span class="dim">SAME WI-FI AS THE PC</span>
+      </div>
+
+      <label class="field">
+        <span class="field-label">PC ADDRESS</span>
+        <input id="host" type="text" inputmode="url" autocapitalize="off" autocorrect="off"
+               spellcheck="false" placeholder="192.168.1.20" autocomplete="off" />
+      </label>
+
+      <div class="field-row">
+        <label class="field half">
+          <span class="field-label">WEB PORT</span>
+          <input id="webport" type="number" inputmode="numeric" value="3000" min="1" max="65535" />
+        </label>
+        <label class="field half">
+          <span class="field-label">HUB PORT</span>
+          <input id="hubport" type="number" inputmode="numeric" value="3035" min="1" max="65535" />
+        </label>
+      </div>
+
+      <button id="connectBtn" class="primary-btn">
+        <span class="btn-led"></span>
+        <span id="connectLabel">CONNECT</span>
+      </button>
+
+      <div class="probe-row" aria-live="polite">
+        <div class="probe" id="probeWeb">
+          <span class="probe-dot"></span><span class="probe-name">WEBSITE</span><span class="probe-state" id="probeWebState">—</span>
+        </div>
+        <div class="probe" id="probeHub">
+          <span class="probe-dot"></span><span class="probe-name">CONTROL LINK</span><span class="probe-state" id="probeHubState">—</span>
+        </div>
+      </div>
+
+      <p class="hint" id="hint">Run the UDAC console on your PC, then enter the address it shows in the PHONE REMOTE panel.</p>
+    </section>
+
+    <section class="card book-card" id="bookCard" hidden>
+      <div class="card-head">
+        <span>SAVED CONSOLES</span>
+        <button class="mini-btn" id="clearBook" title="Forget all saved consoles">CLEAR</button>
+      </div>
+      <div id="book" class="book"></div>
+    </section>
+
+    <section class="howto">
+      <div class="card-head"><span>HOW IT WORKS</span></div>
+      <ol>
+        <li><b>UDAC console</b> runs on the PC (Windows desktop app or browser).</li>
+        <li>Phone and PC join the <b>same Wi-Fi network</b>.</li>
+        <li>Enter the PC address above — the control surface opens.</li>
+        <li>Type the <b>6-digit pairing code</b> the console displays. Done — every fader, mute and send on the phone is live on the console, and the phone sees the real meters.</li>
+      </ol>
+      <p class="fine">The link is brokered by the console's secure remote hub: commands are whitelisted, rate-limited and audited on the PC. The console operator can flip every phone to read-only or kick any phone at any time.</p>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span>UDAC · UNIVERSAL DIGITAL AUDIO CONSOLE</span>
+    <span>REMOTE APK</span>
+  </footer>
+
+  <script src="launcher.js"></script>
+</body>
+</html>

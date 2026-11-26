@@ -1,0 +1,21 @@
+{
+  "name": "udac-remote-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "UDAC REMOTE — the Android APK shell for the UDAC console phone control surface",
+  "scripts": {
+    "cap": "cap",
+    "sync": "cap sync android",
+    "add:android": "cap add android",
+    "open:android": "cap open android",
+    "build:apk": "cap sync android && cd android && ./gradlew assembleDebug",
+    "build:release": "cap sync android && cd android && ./gradlew assembleRelease"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.1",
+    "@capacitor/core": "^6.2.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.1"
+  }
+}

@@ -1,0 +1,719 @@
+     1→/**
+     2→ * remote-hub — the SECURE phone ↔ PC control broker.
+     3→ * ---------------------------------------------------------------------------
+     4→ *
+     5→ * ROLE (see src/lib/remote/protocol.ts for the full model):
+     6→ *   · ONE host room per network — the PC console that owns the audio engine.
+     7→ *   · Phones pair with a 6-digit code the host displays, then send typed
+     8→ *     commands which this hub VALIDATES and RELAYS to the host only.
+     9→ *   · The hub never interprets audio state and never lets a phone push state.
+    10→ *
+    11→ * SECURITY LAYERS (all enforced here, re-enforced at the host):
+    12→ *   1. Pairing     — 6-digit crypto code, 10-min TTL, 5 failed attempts →
+    13→ *                    60 s source lockout. Codes rotate on host request.
+    14→ *   2. Sessions    — paired phones get a random token; reconnects resume
+    15→ *                    without the code (token invalid after host-lost).
+    16→ *   3. Whitelist   — only the 24 typed commands pass; 3 malformed → kick.
+    17→ *   4. Rate limit  — token bucket: 20 cmd/s sustained, 60 burst per phone.
+    18→ *   5. Policy      — host can flip every remote to READ-ONLY (commands
+    19→ *                    rejected here, before they ever reach the console).
+    20→ *   6. Membership  — max 8 remotes; host may kick any remote at any time;
+    21→ *                    host disconnect closes the room after a 6 s grace
+    22→ *                    (socket.io reconnect window) and deactivates all tokens.
+    23→ *   7. Size caps   — command ≤ 512 B · snapshot ≤ 256 KB · meters ≤ 64 ch.
+    24→ *
+    25→ * Transport follows the Caddy gateway pattern: socket.io path '/', fixed
+    26→ * port 3035, reached from pages as io("/?XTransformPort=3035").
+    27→ */
+    28→
+    29→import { createServer, type IncomingMessage, type ServerResponse } from 'http'
+    30→import { Server, type Socket } from 'socket.io'
+    31→
+    32→// ---------------------------------------------------------------------------
+    33→// Constants (mirror of src/lib/remote/protocol.ts REMOTE_LIMITS)
+    34→// ---------------------------------------------------------------------------
+    35→
+    36→const PORT = 3035
+    37→
+    38→const CMD_PER_SEC = 20          // sustained commands per remote
+    39→const CMD_BURST = 60            // burst bucket
+    40→const MAX_REMOTES = 8
+    41→const CODE_TTL_MS = 10 * 60_000 // pairing code lifetime
+    42→const MAX_FAILS = 5             // failed pair attempts before lockout
+    43→const LOCKOUT_MS = 60_000       // lockout duration
+    44→const HOST_GRACE_MS = 6_000     // host-lost grace (reconnect window)
+    45→const REMOTE_TOMBSTONE_MS = 30_000 // resume window — a phone survives reloads/WiFi blips
+    46→const MAX_CMD_BYTES = 512
+    47→const MAX_SNAPSHOT_BYTES = 256 * 1024
+    48→const MAX_METER_CH = 64
+    49→const METERS_MIN_INTERVAL_MS = 1000 / 14
+    50→const SNAPSHOT_MIN_INTERVAL_MS = 200
+    51→
+    52→// ---------------------------------------------------------------------------
+    53→// Types
+    54→// ---------------------------------------------------------------------------
+    55→
+    56→interface RemoteEntry {
+    57→  id: string
+    58→  socketId: string | null // null while tombstoned
+    59→  name: string
+    60→  token: string
+    61→  joinedAt: number
+    62→  /** token bucket */
+    63→  tokens: number
+    64→  lastRefill: number
+    65→  malformed: number
+    66→}
+    67→
+    68→interface Room {
+    69→  hostId: string
+    70→  hostSocketId: string
+    71→  hostName: string
+    72→  code: string
+    73→  codeExp: number
+    74→  readOnly: boolean
+    75→  remotes: Map<string, RemoteEntry>
+    76→  /** source key → failed pair attempts */
+    77→  fails: Map<string, { count: number; firstAt: number }>
+    78→  createdAt: number
+    79→}
+    80→
+    81→type RemoteCommandType =
+    82→  | 'ch.fader' | 'ch.pan' | 'ch.mute' | 'ch.solo' | 'ch.cue' | 'ch.main'
+    83→  | 'ch.gain' | 'ch.pad' | 'ch.phantom' | 'ch.class' | 'ch.hpf' | 'ch.drive'
+    84→  | 'ch.di' | 'ch.diType' | 'ch.diLift' | 'ch.diPad'
+    85→  | 'ch.send' | 'ch.sendOn'
+    86→  | 'bus.fader' | 'bus.mute'
+    87→  | 'engine.start' | 'engine.stop' | 'muteAll' | 'clearSolo'
+    88→
+    89→const COMMAND_TYPES: ReadonlySet<string> = new Set<string>([
+    90→  'ch.fader', 'ch.pan', 'ch.mute', 'ch.solo', 'ch.cue', 'ch.main',
+    91→  'ch.gain', 'ch.pad', 'ch.phantom', 'ch.class', 'ch.hpf', 'ch.drive',
+    92→  'ch.di', 'ch.diType', 'ch.diLift', 'ch.diPad',
+    93→  'ch.send', 'ch.sendOn',
+    94→  'bus.fader', 'bus.mute',
+    95→  'engine.start', 'engine.stop', 'muteAll', 'clearSolo',
+    96→])
+    97→
+    98→const log = (...parts: unknown[]): void => {
+    99→  console.log(`[remote-hub ${new Date().toISOString()}]`, ...parts)
+   100→}
+   101→
+   102→// ---------------------------------------------------------------------------
+   103→// In-memory state — ONE room (the single hosting console)
+   104→// ---------------------------------------------------------------------------
+   105→
+   106→let room: Room | null = null
+   107→let hostGraceTimer: ReturnType<typeof setTimeout> | null = null
+   108→let lastMeterAt = 0
+   109→let lastSnapshotAt = 0
+   110→
+   111→// ---------------------------------------------------------------------------
+   112→// Helpers
+   113→// ---------------------------------------------------------------------------
+   114→
+   115→const isRecord = (value: unknown): value is Record<string, unknown> =>
+   116→  typeof value === 'object' && value !== null && !Array.isArray(value)
+   117→
+   118→const isStr = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 64
+   119→const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+   120→const isBool = (v: unknown): v is boolean => typeof v === 'boolean'
+   121→
+   122→const clampNum = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v))
+   123→
+   124→/** digit code, crypto-random via Bun's webcrypto */
+   125→const makeCode = (): string => {
+   126→  const buf = new Uint32Array(1)
+   127→  crypto.getRandomValues(buf)
+   128→  return String(100000 + (buf[0] % 900000))
+   129→}
+   130→
+   131→const makeId = (prefix: string): string => {
+   132→  const buf = new Uint32Array(2)
+   133→  crypto.getRandomValues(buf)
+   134→  return `${prefix}-${buf[0].toString(36)}${buf[1].toString(36)}`
+   135→}
+   136→
+   137→/** constant-time-ish code comparison (no early exit on mismatch) */
+   138→const codeMatches = (a: string, b: string): boolean => {
+   139→  if (a.length !== b.length) return false
+   140→  let diff = 0
+   141→  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+   142→  return diff === 0
+   143→}
+   144→
+   145→const sanitizeName = (raw: unknown): string => {
+   146→  const s = typeof raw === 'string' ? raw.replace(/[^\w \-.]/g, '').trim().slice(0, 24) : ''
+   147→  return s || 'REMOTE'
+   148→}
+   149→
+   150→/** source identity for lockout accounting (behind Caddy: X-Real-IP) */
+   151→const sourceOf = (socket: Socket): string => {
+   152→  const ip = socket.handshake.headers['x-real-ip']
+   153→  return typeof ip === 'string' ? ip : socket.handshake.address ?? 'unknown'
+   154→}
+   155→
+   156→const refreshCode = (r: Room): { code: string; codeExp: number } => {
+   157→  r.code = makeCode()
+   158→  r.codeExp = Date.now() + CODE_TTL_MS
+   159→  return { code: r.code, codeExp: r.codeExp }
+   160→}
+   161→
+   162→const remoteList = (r: Room) =>
+   163→  Array.from(r.remotes.values(), (e) => ({
+   164→    id: e.id,
+   165→    name: e.name,
+   166→    joinedAt: e.joinedAt,
+   167→    connected: e.socketId !== null,
+   168→  }))
+   169→
+   170→/** token-bucket consume — true when the action is allowed */
+   171→const allowCommand = (e: RemoteEntry): boolean => {
+   172→  const now = Date.now()
+   173→  const elapsed = (now - e.lastRefill) / 1000
+   174→  e.tokens = Math.min(CMD_BURST, e.tokens + elapsed * CMD_PER_SEC)
+   175→  e.lastRefill = now
+   176→  if (e.tokens >= 1) {
+   177→    e.tokens -= 1
+   178→    return true
+   179→  }
+   180→  return false
+   181→}
+   182→
+   183→// ---------------------------------------------------------------------------
+   184→// Command validation (hub-side mirror of protocol.normalizeRemoteCommand —
+   185→// clamped + shaped; the host re-validates before applying)
+   186→// ---------------------------------------------------------------------------
+   187→
+   188→const normalizeCommand = (raw: unknown): { ok: true; cmd: Record<string, unknown> } | { ok: false } => {
+   189→  if (!isRecord(raw)) return { ok: false }
+   190→  const type = raw.type
+   191→  if (typeof type !== 'string' || !COMMAND_TYPES.has(type)) return { ok: false }
+   192→  const cmd: Record<string, unknown> = { type: type as RemoteCommandType }
+   193→
+   194→  switch (type) {
+   195→    case 'ch.fader':
+   196→      if (!isStr(raw.ch) || !isNum(raw.v)) return { ok: false }
+   197→      cmd.ch = raw.ch
+   198→      cmd.v = clampNum(raw.v, -60, 10)
+   199→      break
+   200→    case 'ch.pan':
+   201→      if (!isStr(raw.ch) || !isNum(raw.v)) return { ok: false }
+   202→      cmd.ch = raw.ch
+   203→      cmd.v = clampNum(raw.v, -1, 1)
+   204→      break
+   205→    case 'ch.mute':
+   206→    case 'ch.solo':
+   207→    case 'ch.main':
+   208→    case 'ch.pad':
+   209→    case 'ch.phantom':
+   210→    case 'ch.hpf':
+   211→    case 'ch.di':
+   212→    case 'ch.diLift':
+   213→      if (!isStr(raw.ch) || !isBool(raw.on)) return { ok: false }
+   214→      cmd.ch = raw.ch
+   215→      cmd.on = raw.on
+   216→      break
+   217→    case 'ch.cue':
+   218→      if (raw.ch !== null && !isStr(raw.ch)) return { ok: false }
+   219→      cmd.ch = raw.ch === null ? null : raw.ch
+   220→      break
+   221→    case 'ch.gain':
+   222→      if (!isStr(raw.ch) || !isNum(raw.db)) return { ok: false }
+   223→      cmd.ch = raw.ch
+   224→      cmd.db = clampNum(raw.db, -12, 60)
+   225→      break
+   226→    case 'ch.drive':
+   227→      if (!isStr(raw.ch) || !isNum(raw.db)) return { ok: false }
+   228→      cmd.ch = raw.ch
+   229→      cmd.db = clampNum(raw.db, 0, 12)
+   230→      break
+   231→    case 'ch.class':
+   232→      if (!isStr(raw.ch) || (raw.cls !== 'mic' && raw.cls !== 'line' && raw.cls !== 'di')) return { ok: false }
+   233→      cmd.ch = raw.ch
+   234→      cmd.cls = raw.cls
+   235→      break
+   236→    case 'ch.diType':
+   237→      if (!isStr(raw.ch) || (raw.kind !== 'passive' && raw.kind !== 'active')) return { ok: false }
+   238→      cmd.ch = raw.ch
+   239→      cmd.kind = raw.kind
+   240→      break
+   241→    case 'ch.diPad':
+   242→      if (!isStr(raw.ch) || (raw.db !== 0 && raw.db !== 15 && raw.db !== 30)) return { ok: false }
+   243→      cmd.ch = raw.ch
+   244→      cmd.db = raw.db
+   245→      break
+   246→    case 'ch.send':
+   247→      if (!isStr(raw.ch) || !isStr(raw.bus) || !isNum(raw.v)) return { ok: false }
+   248→      cmd.ch = raw.ch
+   249→      cmd.bus = raw.bus
+   250→      cmd.v = clampNum(raw.v, -60, 6)
+   251→      break
+   252→    case 'ch.sendOn':
+   253→      if (!isStr(raw.ch) || !isStr(raw.bus) || !isBool(raw.on)) return { ok: false }
+   254→      cmd.ch = raw.ch
+   255→      cmd.bus = raw.bus
+   256→      cmd.on = raw.on
+   257→      break
+   258→    case 'bus.fader':
+   259→      if (!isStr(raw.bus) || !isNum(raw.v)) return { ok: false }
+   260→      cmd.bus = raw.bus
+   261→      cmd.v = clampNum(raw.v, -60, 10)
+   262→      break
+   263→    case 'bus.mute':
+   264→      if (!isStr(raw.bus) || !isBool(raw.on)) return { ok: false }
+   265→      cmd.bus = raw.bus
+   266→      cmd.on = raw.on
+   267→      break
+   268→    case 'engine.start':
+   269→    case 'engine.stop':
+   270→    case 'clearSolo':
+   271→      break
+   272→    case 'muteAll':
+   273→      if (!isBool(raw.on)) return { ok: false }
+   274→      cmd.on = raw.on
+   275→      break
+   276→    default:
+   277→      return { ok: false }
+   278→  }
+   279→  return { ok: true, cmd }
+   280→}
+   281→
+   282→// ---------------------------------------------------------------------------
+   283→// HTTP server + socket.io (Caddy-compatible: path '/', cors *)
+   284→// ---------------------------------------------------------------------------
+   285→
+   286→const httpServer = createServer()
+   287→
+   288→const io = new Server(httpServer, {
+   289→  // DO NOT change the path, it is used by Caddy to forward the request to the correct port
+   290→  path: '/',
+   291→  cors: { origin: '*', methods: ['GET', 'POST'] },
+   292→  pingTimeout: 60000,
+   293→  pingInterval: 25000,
+   294→  maxHttpBufferSize: 300_000, // snapshots pass through here (256 KB cap + envelope)
+   295→})
+   296→
+   297→const socketIoRequestListeners = httpServer.listeners('request') as Array<
+   298→  (req: IncomingMessage, res: ServerResponse) => void
+   299→>
+   300→httpServer.removeAllListeners('request')
+   301→httpServer.on('request', (req: IncomingMessage, res: ServerResponse): void => {
+   302→  const url = (req.url ?? '/').split('?')[0] ?? '/'
+   303→  if (req.method === 'GET' && (url === '/health' || url === '/health/')) {
+   304→    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+   305→    res.end(
+   306→      JSON.stringify({
+   307→        ok: true,
+   308→        roomOpen: room !== null,
+   309→        hostName: room?.hostName ?? null,
+   310→        remotes: room ? Array.from(room.remotes.values()).filter((e) => e.socketId !== null).length : 0,
+   311→      }),
+   312→    )
+   313→    return
+   314→  }
+   315→  for (const listener of socketIoRequestListeners) {
+   316→    listener.call(httpServer, req, res)
+   317→  }
+   318→})
+   319→
+   320→// ---------------------------------------------------------------------------
+   321→// Room lifecycle
+   322→// ---------------------------------------------------------------------------
+   323→
+   324→const closeRoom = (reason: string): void => {
+   325→  if (room === null) return
+   326→  for (const e of room.remotes.values()) {
+   327→    const sock = e.socketId !== null ? io.sockets.sockets.get(e.socketId) : undefined
+   328→    if (sock) {
+   329→      sock.emit('remote:host-lost', { reason })
+   330→      sock.disconnect(true)
+   331→    }
+   332→  }
+   333→  log(`room closed (${reason}) — ${room.remotes.size} remote(s) released`)
+   334→  room = null
+   335→  if (hostGraceTimer !== null) {
+   336→    clearTimeout(hostGraceTimer)
+   337→    hostGraceTimer = null
+   338→  }
+   339→}
+   340→
+   341→const requestSnapshot = (): void => {
+   342→  if (room === null) return
+   343→  const host = io.sockets.sockets.get(room.hostSocketId)
+   344→  if (host) host.emit('host:snapshot-request')
+   345→}
+   346→
+   347→// ---------------------------------------------------------------------------
+   348→// Socket wiring
+   349→// ---------------------------------------------------------------------------
+   350→
+   351→io.on('connection', (socket) => {
+   352→  const src = sourceOf(socket)
+   353→
+   354→  socket.on('host:register', (payload: unknown) => {
+   355→    if (!isRecord(payload)) return
+   356→    const hostName = sanitizeName(payload.hostName)
+   357→    const hostId = typeof payload.hostId === 'string' && payload.hostId.length <= 64 ? payload.hostId : null
+   358→
+   359→    // rebind: the same console reloaded its page (hostId survives in its
+   360→    // sessionStorage) — remotes and tokens stay valid
+   361→    if (hostId !== null && room !== null && room.hostId === hostId) {
+   362→      if (hostGraceTimer !== null) {
+   363→        clearTimeout(hostGraceTimer)
+   364→        hostGraceTimer = null
+   365→      }
+   366→      room.hostSocketId = socket.id
+   367→      socket.emit('host:ready', {
+   368→        hostId: room.hostId,
+   369→        code: room.code,
+   370→        codeExp: room.codeExp,
+   371→        readOnly: room.readOnly,
+   372→        remotes: remoteList(room),
+   373→      })
+   374→      for (const e of room.remotes.values()) {
+   375→        const rsock = e.socketId !== null ? io.sockets.sockets.get(e.socketId) : undefined
+   376→        if (rsock) rsock.emit('remote:host-back')
+   377→      }
+   378→      requestSnapshot()
+   379→      log(`host REBOUND ${socket.id} (id ${hostId}) — room preserved, ${room.remotes.size} remote(s)`)
+   380→      return
+   381→    }
+   382→
+   383→    // a different live console is already hosting — rejected (safe default)
+   384→    if (room !== null && hostGraceTimer === null) {
+   385→      const live = io.sockets.sockets.get(room.hostSocketId)
+   386→      if (live && live.connected) {
+   387→        socket.emit('host:error', { code: 'HOST_EXISTS', message: 'Another console is already hosting on this network.' })
+   388→        log(`host register from ${src} REJECTED — room already hosted by ${room.hostId}`)
+   389→        return
+   390→      }
+   391→    }
+   392→
+   393→    if (hostGraceTimer !== null) {
+   394→      clearTimeout(hostGraceTimer)
+   395→      hostGraceTimer = null
+   396→    }
+   397→
+   398→    const id = hostId ?? makeId('host')
+   399→    room = {
+   400→      hostId: id,
+   401→      hostSocketId: socket.id,
+   402→      hostName,
+   403→      code: makeCode(),
+   404→      codeExp: Date.now() + CODE_TTL_MS,
+   405→      readOnly: false,
+   406→      remotes: new Map(),
+   407→      fails: new Map(),
+   408→      createdAt: Date.now(),
+   409→    }
+   410→    socket.emit('host:ready', {
+   411→      hostId: id,
+   412→      code: room.code,
+   413→      codeExp: room.codeExp,
+   414→      readOnly: false,
+   415→      remotes: [],
+   416→    })
+   417→    log(`host REGISTERED ${socket.id} (id ${id}, "${hostName}") — pairing code active`)
+   418→  })
+   419→
+   420→  socket.on('host:rotate-code', () => {
+   421→    if (room === null || room.hostSocketId !== socket.id) return
+   422→    const { code, codeExp } = refreshCode(room)
+   423→    socket.emit('host:code', { code, codeExp })
+   424→    log(`host ${room.hostId} rotated pairing code`)
+   425→  })
+   426→
+   427→  socket.on('host:policy', (payload: unknown) => {
+   428→    if (room === null || room.hostSocketId !== socket.id || !isRecord(payload) || !isBool(payload.readOnly)) return
+   429→    room.readOnly = payload.readOnly
+   430→    for (const e of room.remotes.values()) {
+   431→      const rsock = e.socketId !== null ? io.sockets.sockets.get(e.socketId) : undefined
+   432→      if (rsock) rsock.emit('remote:policy', { readOnly: room.readOnly })
+   433→    }
+   434→    log(`host ${room.hostId} set remotes READ-ONLY=${room.readOnly}`)
+   435→  })
+   436→
+   437→  socket.on('host:kick', (payload: unknown) => {
+   438→    if (room === null || room.hostSocketId !== socket.id || !isRecord(payload) || !isStr(payload.id)) return
+   439→    const e = room.remotes.get(payload.id)
+   440→    if (!e) return
+   441→    const rsock = e.socketId !== null ? io.sockets.sockets.get(e.socketId) : undefined
+   442→    if (rsock) {
+   443→      rsock.emit('remote:kicked', { reason: 'Disconnected by the console operator' })
+   444→      rsock.disconnect(true)
+   445→    }
+   446→    room.remotes.delete(e.id)
+   447→    socket.emit('host:remotes', { remotes: remoteList(room) })
+   448→    log(`host ${room.hostId} KICKED remote ${e.id} ("${e.name}")`)
+   449→  })
+   450→
+   451→  socket.on('host:close-room', () => {
+   452→    if (room === null || room.hostSocketId !== socket.id) return
+   453→    closeRoom('host request')
+   454→  })
+   455→
+   456→  // snapshot relay — validated, size-capped, rate-capped
+   457→  socket.on('state:snapshot', (payload: unknown) => {
+   458→    if (room === null || room.hostSocketId !== socket.id || !isRecord(payload)) return
+   459→    const size = JSON.stringify(payload).length
+   460→    if (size > MAX_SNAPSHOT_BYTES) {
+   461→      log(`snapshot from host REJECTED — ${size} B exceeds cap`)
+   462→      return
+   463→    }
+   464→    const now = Date.now()
+   465→    if (now - lastSnapshotAt < SNAPSHOT_MIN_INTERVAL_MS) return
+   466→    lastSnapshotAt = now
+   467→    for (const e of room.remotes.values()) {
+   468→      const rsock = e.socketId !== null ? io.sockets.sockets.get(e.socketId) : undefined
+   469→      if (rsock) rsock.emit('remote:snapshot', payload)
+   470→    }
+   471→  })
+   472→
+   473→  // meter relay — array-capped, rate-capped (12–14 Hz stream)
+   474→  socket.on('host:meters', (payload: unknown) => {
+   475→    if (room === null || room.hostSocketId !== socket.id || !isRecord(payload)) return
+   476→    const ch = payload.ch
+   477→    const m = payload.m
+   478→    if (!Array.isArray(ch) || ch.length > MAX_METER_CH) return
+   479→    if (!Array.isArray(m) || m.length !== 2) return
+   480→    for (const v of ch) if (!isNum(v)) return
+   481→    for (const v of m) if (!isNum(v)) return
+   482→    const now = Date.now()
+   483→    if (now - lastMeterAt < METERS_MIN_INTERVAL_MS) return
+   484→    lastMeterAt = now
+   485→    for (const e of room.remotes.values()) {
+   486→      const rsock = e.socketId !== null ? io.sockets.sockets.get(e.socketId) : undefined
+   487→      if (rsock) rsock.emit('remote:meters', payload)
+   488→    }
+   489→  })
+   490→
+   491→  // ------------------------------------------------------------- remote side
+   492→  socket.on('remote:probe', () => {
+   493→    socket.emit('remote:probe:reply', {
+   494→      roomOpen: room !== null,
+   495→      hostName: room?.hostName ?? null,
+   496→      remotes: room ? Array.from(room.remotes.values()).filter((e) => e.socketId !== null).length : 0,
+   497→    })
+   498→  })
+   499→
+   500→  socket.on('remote:resume', (payload: unknown) => {
+   501→    if (!isRecord(payload) || !isStr(payload.remoteId) || !isStr(payload.token)) return
+   502→    if (room === null) {
+   503→      socket.emit('remote:error', { code: 'NO_HOST', message: 'No console is hosting right now.' })
+   504→      return
+   505→    }
+   506→    const e = room.remotes.get(payload.remoteId)
+   507→    if (!e || !codeMatches(e.token, payload.token)) {
+   508→      socket.emit('remote:error', { code: 'BAD_SESSION', message: 'Pairing session expired — enter the code again.' })
+   509→      return
+   510→    }
+   511→    e.socketId = socket.id
+   512→    socket.emit('remote:paired', {
+   513→      remoteId: e.id,
+   514→      token: e.token,
+   515→      hostName: room.hostName,
+   516→      readOnly: room.readOnly,
+   517→      resumed: true,
+   518→    })
+   519→    const host = io.sockets.sockets.get(room.hostSocketId)
+   520→    if (host) {
+   521→      host.emit('host:remote-joined', { id: e.id, name: e.name, resumed: true })
+   522→      host.emit('host:remotes', { remotes: remoteList(room) })
+   523→    }
+   524→    requestSnapshot()
+   525→    log(`remote RESUMED ${e.id} ("${e.name}") from ${src}`)
+   526→  })
+   527→
+   528→  socket.on('remote:pair', (payload: unknown) => {
+   529→    if (!isRecord(payload) || !isStr(payload.code) || payload.code.length !== 6) {
+   530→      socket.emit('remote:error', { code: 'BAD_REQUEST', message: 'Enter the 6-digit code shown on the console.' })
+   531→      return
+   532→    }
+   533→    const name = sanitizeName(payload.name)
+   534→    if (room === null) {
+   535→      socket.emit('remote:error', { code: 'NO_HOST', message: 'No console is hosting right now. Start the console on the PC first.' })
+   536→      return
+   537→    }
+   538→
+   539→    // source lockout (failed attempts)
+   540→    const f = room.fails.get(src)
+   541→    const now = Date.now()
+   542→    if (f !== undefined && f.count >= MAX_FAILS && now - f.firstAt < LOCKOUT_MS + CODE_TTL_MS) {
+   543→      if (now - f.firstAt < LOCKOUT_MS) {
+   544→        socket.emit('remote:error', { code: 'LOCKED', message: 'Too many attempts — wait one minute.' })
+   545→        log(`pair from ${src} BLOCKED (lockout)`)
+   546→        return
+   547→      }
+   548→      room.fails.delete(src)
+   549→    }
+   550→
+   551→    // expiry
+   552→    if (now > room.codeExp) {
+   553→      socket.emit('remote:error', { code: 'CODE_EXPIRED', message: 'Code expired — ask the console for a new one.' })
+   554→      log(`pair from ${src} REJECTED — code expired`)
+   555→      return
+   556→    }
+   557→
+   558→    // membership
+   559→    const active = Array.from(room.remotes.values()).filter((e) => e.socketId !== null).length
+   560→    if (active >= MAX_REMOTES) {
+   561→      socket.emit('remote:error', { code: 'ROOM_FULL', message: `Console already has ${MAX_REMOTES} remotes connected.` })
+   562→      return
+   563→    }
+   564→
+   565→    // the code itself
+   566→    if (!codeMatches(room.code, payload.code)) {
+   567→      const entry = room.fails.get(src) ?? { count: 0, firstAt: now }
+   568→      entry.count += 1
+   569→      room.fails.set(src, entry)
+   570→      socket.emit('remote:error', { code: 'BAD_CODE', message: 'Wrong code.' })
+   571→      log(`pair from ${src} FAILED (${entry.count}/${MAX_FAILS})`)
+   572→      return
+   573→    }
+   574→
+   575→    // success — issue session token
+   576→    const e: RemoteEntry = {
+   577→      id: makeId('r'),
+   578→      socketId: socket.id,
+   579→      name,
+   580→      token: makeId('t'),
+   581→      joinedAt: now,
+   582→      tokens: CMD_BURST,
+   583→      lastRefill: now,
+   584→      malformed: 0,
+   585→    }
+   586→    room.remotes.set(e.id, e)
+   587→    room.fails.delete(src)
+   588→    socket.emit('remote:paired', {
+   589→      remoteId: e.id,
+   590→      token: e.token,
+   591→      hostName: room.hostName,
+   592→      readOnly: room.readOnly,
+   593→      resumed: false,
+   594→    })
+   595→    const host = io.sockets.sockets.get(room.hostSocketId)
+   596→    if (host) {
+   597→      host.emit('host:remote-joined', { id: e.id, name: e.name, resumed: false })
+   598→      host.emit('host:remotes', { remotes: remoteList(room) })
+   599→    }
+   600→    requestSnapshot()
+   601→    log(`remote PAIRED ${e.id} ("${e.name}") from ${src} — ${active + 1}/${MAX_REMOTES}`)
+   602→  })
+   603→
+   604→  socket.on('remote:command', (payload: unknown) => {
+   605→    if (room === null) return
+   606→    const e = Array.from(room.remotes.values()).find((r) => r.socketId === socket.id)
+   607→    if (e === undefined) return
+   608→
+   609→    const seq = isRecord(payload) && isNum(payload.seq) ? payload.seq : -1
+   610→    const size = JSON.stringify(payload ?? {}).length
+   611→    if (size > MAX_CMD_BYTES) {
+   612→      socket.emit('remote:denied', { seq, reason: 'TOO_LARGE' })
+   613→      return
+   614→    }
+   615→    if (room.readOnly) {
+   616→      socket.emit('remote:denied', { seq, reason: 'READ_ONLY' })
+   617→      return
+   618→    }
+   619→    if (!allowCommand(e)) {
+   620→      socket.emit('remote:denied', { seq, reason: 'RATE' })
+   621→      return
+   622→    }
+   623→
+   624→    const norm = isRecord(payload) ? normalizeCommand(payload.cmd) : { ok: false }
+   625→    if (!norm.ok) {
+   626→      e.malformed += 1
+   627→      if (e.malformed >= 3) {
+   628→        log(`remote ${e.id} DISCONNECTED — 3 malformed commands`)
+   629→        socket.disconnect(true)
+   630→        return
+   631→      }
+   632→      socket.emit('remote:denied', { seq, reason: 'MALFORMED' })
+   633→      return
+   634→    }
+   635→
+   636→    const host = io.sockets.sockets.get(room.hostSocketId)
+   637→    if (host) {
+   638→      host.emit('host:command', { from: { id: e.id, name: e.name }, seq, cmd: norm.cmd })
+   639→    }
+   640→  })
+   641→
+   642→  socket.on('remote:activity', () => {
+   643→    socket.emit('remote:activity:pong', { t: Date.now() })
+   644→  })
+   645→
+   646→  socket.on('remote:leave', () => {
+   647→    if (room === null) return
+   648→    const e = Array.from(room.remotes.values()).find((r) => r.socketId === socket.id)
+   649→    if (!e) return
+   650→    room.remotes.delete(e.id)
+   651→    socket.disconnect(true)
+   652→    const host = io.sockets.sockets.get(room.hostSocketId)
+   653→    if (host) host.emit('host:remotes', { remotes: remoteList(room) })
+   654→    log(`remote LEFT ${e.id} ("${e.name}")`)
+   655→  })
+   656→
+   657→  // ---------------------------------------------------------------- lifecycle
+   658→  socket.on('disconnect', () => {
+   659→    if (room === null) return
+   660→
+   661→    if (room.hostSocketId === socket.id) {
+   662→      // host dropped — grace window for socket.io reconnect, then room close
+   663→      const hostId = room.hostId
+   664→      hostGraceTimer = setTimeout(() => {
+   665→        hostGraceTimer = null
+   666→        if (room !== null && room.hostSocketId === socket.id) {
+   667→          closeRoom(`host ${hostId} lost`)
+   668→        }
+   669→      }, HOST_GRACE_MS)
+   670→      log(`host DISCONNECTED ${socket.id} (id ${hostId}) — ${HOST_GRACE_MS} ms grace before room close`)
+   671→      return
+   672→    }
+   673→
+   674→    const e = Array.from(room.remotes.values()).find((r) => r.socketId === socket.id)
+   675→    if (e !== undefined) {
+   676→      e.socketId = null
+   677→      const host = io.sockets.sockets.get(room.hostSocketId)
+   678→      if (host) host.emit('host:remotes', { remotes: remoteList(room) })
+   679→      log(`remote DISCONNECTED ${e.id} ("${e.name}") — ${REMOTE_TOMBSTONE_MS} ms resume window`)
+   680→      // the tombstone keeps the session token valid so a reload / WiFi blip
+   681→      // can resume; after the window the remote is truly gone
+   682→      setTimeout(() => {
+   683→        if (room !== null) {
+   684→          const still = room.remotes.get(e.id)
+   685→          if (still !== undefined && still.socketId === null) {
+   686→            room.remotes.delete(e.id)
+   687→            const h = io.sockets.sockets.get(room.hostSocketId)
+   688→            if (h) h.emit('host:remotes', { remotes: remoteList(room) })
+   689→            log(`remote tombstone expired ${e.id} ("${e.name}") — session invalidated`)
+   690→          }
+   691→        }
+   692→      }, REMOTE_TOMBSTONE_MS)
+   693→    }
+   694→  })
+   695→})
+   696→
+   697→// ---------------------------------------------------------------------------
+   698→// Bootstrap + graceful shutdown
+   699→// ---------------------------------------------------------------------------
+   700→
+   701→httpServer.listen(PORT, () => {
+   702→  log(`listening on http://localhost:${PORT} — socket.io at path '/', health at http://localhost:${PORT}/health`)
+   703→})
+   704→
+   705→const shutdown = (signal: string): void => {
+   706→  log(`received ${signal} — shutting down`)
+   707→  closeRoom('service shutdown')
+   708→  io.close()
+   709→  httpServer.close(() => {
+   710→    log('server closed — bye')
+   711→    process.exit(0)
+   712→  })
+   713→  const killer = setTimeout(() => process.exit(0), 2000)
+   714→  killer.unref()
+   715→}
+   716→
+   717→process.on('SIGTERM', () => shutdown('SIGTERM'))
+   718→process.on('SIGINT', () => shutdown('SIGINT'))
+   719→

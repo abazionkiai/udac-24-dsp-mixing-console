@@ -52,11 +52,35 @@ Output in `desktop/release/`:
 # terminal 1 — web dev server
 bun run dev            # http://localhost:3000
 
-# terminal 2 — desktop window pointed at it
+# terminal 2 — remote hub (phone control link)
+cd mini-services/remote-hub && bun run dev
+
+# terminal 3 — desktop window pointed at it
 cd desktop
 npm install            # first time only
 npm run dev
 ```
+
+## Phone remote (UDAC Remote APK / browser)
+
+The packaged app is the HOST of the phone remote-control system:
+
+- it spawns the bundled **remote-hub** broker on `0.0.0.0:3035`
+  (`resources/app-server/remote-hub/hub.js`, bundled by
+  `scripts/copy-standalone.mjs` with `bun build --target=node`);
+- the bundled web server binds `0.0.0.0` (port 3000 by default,
+  `UDAC_WEB_PORT` to override) so phones on the Wi-Fi can load the remote
+  surface;
+- the console window receives `?hub=127.0.0.1:3035&lanip=<ip>&webport=<port>`
+  — the PHONE REMOTE panel shows the exact phone address next to the
+  6-digit pairing code.
+
+On the phone: install the **UDAC Remote** APK (see `mobile/README.md`) or
+open `http://<pc-address>:3000` in any browser, then enter the pairing code.
+First run: allow UDAC through the Windows firewall prompt (private
+networks). Everything stays on the LAN — the hub whitelists, rate-limits
+and audits every phone command; the operator can flip phones to read-only
+or kick them at any time from the PHONE REMOTE panel.
 
 ## What the shell does for audio
 

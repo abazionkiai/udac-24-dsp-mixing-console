@@ -33,7 +33,9 @@ import { Server, type Socket } from 'socket.io'
 // Constants (mirror of src/lib/remote/protocol.ts REMOTE_LIMITS)
 // ---------------------------------------------------------------------------
 
-const PORT = 3035
+// HUB_PORT override: a second hub instance can run for isolated testing /
+// parallel deployments (the default stays the documented 3035)
+const PORT = Number(process.env.HUB_PORT ?? 3035)
 
 const CMD_PER_SEC = 20          // sustained commands per remote
 const CMD_BURST = 60            // burst bucket

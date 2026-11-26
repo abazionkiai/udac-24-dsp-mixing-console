@@ -17,6 +17,7 @@
  */
 import { useEffect, useRef, useState, useCallback } from "react";
 import { io, type Socket } from "socket.io-client";
+import { resolveHub, hubSocketOptions } from "@/lib/remote/hubUrl";
 import {
   isRemoteSnapshot,
   type RemoteCommand,
@@ -135,7 +136,12 @@ export function useRemoteClient(): RemoteClientState {
   }, []);
 
   useEffect(() => {
-    const socket = io("/?XTransformPort=3035", {
+    // hub target: ?hub=<host:port> (APK / direct-LAN mode) or the same-origin
+    // gateway (sandbox default) — resolved once per mount, machine-provided
+    const hub = resolveHub();
+    const { url, opts } = hubSocketOptions(hub);
+    const socket = io(url, {
+      ...opts,
       transports: ["websocket", "polling"],
       forceNew: true,
       reconnection: true,

@@ -40,5 +40,19 @@ export default async function Home({
             : uaPhone
               ? "remote"
               : "frame";
-  return <AppGate initialMode={initialMode} />;
+
+  // machine-provided deployment params (Electron shell / APK launcher):
+  //   hub     — direct hub address the console host connects to
+  //   lanip   — the PC's LAN address, shown to the operator for phone pairing
+  //   webport — the port the phone loads this surface from
+  // forwarded verbatim into the console iframe (server-side — hydration-safe)
+  const fwd = (["hub", "lanip", "webport"] as const)
+    .map((k) => {
+      const v = pick(k);
+      return v ? `${k}=${encodeURIComponent(v)}` : null;
+    })
+    .filter((s): s is string => s != null)
+    .join("&");
+
+  return <AppGate initialMode={initialMode} forwardedParams={fwd} />;
 }

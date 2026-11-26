@@ -11,7 +11,7 @@
  */
 import { useEffect, useState } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Smartphone, RotateCw, Ban, Radio } from "lucide-react";
+import { Smartphone, RotateCw, Ban, Radio, QrCode } from "lucide-react";
 import { LED } from "@/components/console/controls";
 import type { RemoteHostState } from "./hooks/useRemoteHost";
 
@@ -23,8 +23,18 @@ function fmtRemaining(ms: number): string {
 
 export default function RemoteControlPanel({ remote }: { remote: RemoteHostState }) {
   const [now, setNow] = useState(() => Date.now());
+  // machine-provided phone address (Electron shell passes ?lanip=&webport=) —
+  // null in sandbox/gateway mode where every device uses the same origin
+  const [phoneUrl, setPhoneUrl] = useState<string | null>(null);
   useEffect(() => {
     const iv = window.setInterval(() => setNow(Date.now()), 1000);
+    try {
+      const q = new URLSearchParams(window.location.search);
+      const ip = q.get("lanip");
+      const wp = q.get("webport");
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- machine-provided address must load AFTER hydration (same pattern as useRemoteClient's persisted identity)
+      if (ip) setPhoneUrl(`http://${ip}${wp && wp !== "80" ? `:${wp}` : ""}`);
+    } catch { /* noop */ }
     return () => window.clearInterval(iv);
   }, []);
 
@@ -140,10 +150,26 @@ export default function RemoteControlPanel({ remote }: { remote: RemoteHostState
                 >
                   {remote.code ?? "— — —"}
                 </div>
-                <span className="text-[8px] leading-relaxed text-[var(--console-text-faint)]">
-                  On the phone: open the SAME address as this console → the REMOTE surface opens → enter this
-                  code. Codes expire in 10 minutes; rotating instantly invalidates the old one.
-                </span>
+                {phoneUrl ? (
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center gap-1.5">
+                      <QrCode size={9} className="text-[var(--sig-cyan)] shrink-0" />
+                      <span className="console-label shrink-0">PHONE ADDRESS</span>
+                      <div className="flex-1" />
+                    </div>
+                    <span className="lcd text-[12px] tracking-wide select-all break-all">{phoneUrl}</span>
+                    <span className="text-[8px] leading-relaxed text-[var(--console-text-faint)]">
+                      Install the UDAC REMOTE app on the phone (APK) or open this address in its browser →
+                      the REMOTE surface opens → enter the code above. Same Wi-Fi network as this PC;
+                      allow UDAC through the Windows firewall prompt on first run.
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-[8px] leading-relaxed text-[var(--console-text-faint)]">
+                    On the phone: open the SAME address as this console → the REMOTE surface opens → enter this
+                    code. Codes expire in 10 minutes; rotating instantly invalidates the old one.
+                  </span>
+                )}
               </div>
 
               {/* policy — read-only switch */}

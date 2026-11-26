@@ -50,9 +50,12 @@ function readMode(): GateMode {
 
 export default function AppGate({
   initialMode = "frame",
+  forwardedParams = "",
 }: {
   /** exact mode resolved server-side from the URL + user-agent (correct first paint) */
   initialMode?: GateMode;
+  /** machine deployment params (hub / lanip / webport) — forwarded to the console iframe */
+  forwardedParams?: string;
 }) {
   // client keeps reading the live URL mode (defensive — matches the server
   // value on every route this app uses)
@@ -91,7 +94,7 @@ export default function AppGate({
     <>
       {/* the console mounts and loads underneath the splash — the surface is
           warm before the boot screen ever lets it show */}
-      <FixedFrame onSurfaceReady={() => setSurfaceReady(true)} />
+      <FixedFrame onSurfaceReady={() => setSurfaceReady(true)} forwardedParams={forwardedParams} />
       {!splashGone && (
         <StartupScreen mode="boot" surfaceReady={surfaceReady} onGone={() => setSplashGone(true)} />
       )}

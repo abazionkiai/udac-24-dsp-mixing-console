@@ -1,0 +1,78 @@
+name: build-apk
+
+# UDAC REMOTE — the Android APK of the phone control surface.
+#
+# The APK bundles the offline launcher (mobile/www); the live remote surface
+# itself is served by the PC console, so this build does NOT need a Next.js
+# build — Capacitor syncs the launcher into the Android assets and Gradle
+# assembles the app.
+#
+# Artifacts:
+#   UDAC-Remote-debug.apk            — signed with the debug key, sideload-ready
+#   UDAC-Remote-release-unsigned.apk — for your own release signing
+#
+# Pushing a tag (v*) also attaches the APKs to a GitHub Release.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/build-apk.yml"
+    tags: ["v*"]
+
+jobs:
+  apk:
+    name: UDAC Remote APK (Android)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Install Capacitor
+        working-directory: mobile
+        run: bun install --frozen-lockfile
+
+      - name: Sync launcher into Android assets
+        working-directory: mobile
+        run: bunx cap sync android
+
+      - name: Assemble APKs
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug assembleRelease --no-daemon
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist/UDAC-Remote-debug.apk
+          if [ -f mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            cp mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk dist/UDAC-Remote-release-unsigned.apk
+          fi
+          ls -la dist/
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: udac-remote-apk
+          path: dist/*.apk
+          if-no-files-found: error
+
+      - name: Attach APKs to a GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          generate_release_notes: true

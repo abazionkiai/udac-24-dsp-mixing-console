@@ -20,6 +20,7 @@
  */
 import { useEffect, useRef, useState, useCallback } from "react";
 import { io, type Socket } from "socket.io-client";
+import { resolveHub, hubSocketOptions } from "@/lib/remote/hubUrl";
 import { useConsole } from "@/store/consoleStore";
 import { getEngine } from "@/lib/audio/engine";
 import {
@@ -230,7 +231,12 @@ export function useRemoteHost(): RemoteHostState {
   const snapshotTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    const socket = io("/?XTransformPort=3035", {
+    // hub target: ?hub=127.0.0.1:3035 (Electron shell, no gateway here) or
+    // the same-origin gateway (sandbox default) — resolved once per mount
+    const hub = resolveHub();
+    const { url, opts } = hubSocketOptions(hub);
+    const socket = io(url, {
+      ...opts,
       transports: ["websocket", "polling"],
       forceNew: true,
       reconnection: true,
