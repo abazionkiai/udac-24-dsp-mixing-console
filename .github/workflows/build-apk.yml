@@ -7,11 +7,15 @@ name: build-apk
 # build — Capacitor syncs the launcher into the Android assets and Gradle
 # assembles the app.
 #
-# Artifacts:
-#   UDAC-Remote-debug.apk            — signed with the debug key, sideload-ready
-#   UDAC-Remote-release-unsigned.apk — for your own release signing
+# Outputs on every run (Actions artifacts):
+#   UDAC-Remote-<version>-release.apk — properly SIGNED (udac-release.keystore,
+#                                       committed to this private repo) —
+#                                       installs over previous versions
+#   UDAC-Remote-<version>-debug.apk    — debug-signed fallback
 #
-# Pushing a tag (v*) also attaches the APKs to a GitHub Release.
+# Pushing a tag (v*) publishes a GitHub RELEASE with both APKs attached —
+# the one-click install path: open the Releases page on the phone,
+# tap the APK, allow "install unknown apps" once, done.
 
 on:
   workflow_dispatch:
@@ -21,6 +25,13 @@ on:
       - "mobile/**"
       - ".github/workflows/build-apk.yml"
     tags: ["v*"]
+
+permissions:
+  contents: write # required to create the GitHub Release and upload APKs
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   apk:
@@ -48,7 +59,7 @@ jobs:
         working-directory: mobile
         run: bunx cap sync android
 
-      - name: Assemble APKs
+      - name: Assemble APKs (debug + signed release)
         working-directory: mobile/android
         run: |
           chmod +x gradlew
@@ -56,10 +67,21 @@ jobs:
 
       - name: Collect artifacts
         run: |
+          set -e
+          VER=$(grep -oP 'versionName\s+"\K[^"]+' mobile/android/app/build.gradle)
           mkdir -p dist
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist/UDAC-Remote-debug.apk
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk \
+             "dist/UDAC-Remote-${VER}-debug.apk"
           if [ -f mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk ]; then
-            cp mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk dist/UDAC-Remote-release-unsigned.apk
+            mv mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk \
+               mobile/android/app/build/outputs/apk/release/app-release.apk
+          fi
+          if [ -f mobile/android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp mobile/android/app/build/outputs/apk/release/app-release.apk \
+               "dist/UDAC-Remote-${VER}-release.apk"
+          else
+            echo "::error::signed release APK missing"
+            exit 1
           fi
           ls -la dist/
 
@@ -70,9 +92,24 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
-      - name: Attach APKs to a GitHub Release (tags only)
+      - name: Publish GitHub Release with installable APKs (tags only)
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.apk
           generate_release_notes: true
+          body: |
+            ## UDAC Remote — Android phone control for the UDAC-24 console
+
+            ### Install (once, ~30 seconds)
+            1. On the phone, sign in to GitHub in the browser (this repo is private) if not already.
+            2. Tap **UDAC-Remote-…-release.apk** below → download.
+            3. Open the downloaded file → Android asks to allow installs from this source once → **Install**.
+            4. Open **UDAC Remote**, type the PC address shown in the console's PHONE REMOTE panel → CONNECT.
+            5. Enter the 6-digit pairing code from the same panel. Done — full remote mixing.
+
+            ### Notes
+            - `release` APK is properly signed with the project keystore — future versions upgrade in place, settings and pairing sessions keep working.
+            - `debug` APK is the fallback if you prefer the debug key.
+            - The phone and the PC must be on the same Wi-Fi; the console must be running.
+            - Everything is validated twice (hub + console), rate-limited and audited — see `mobile/README.md`.

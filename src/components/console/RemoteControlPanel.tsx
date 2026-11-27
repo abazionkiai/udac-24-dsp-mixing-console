@@ -10,10 +10,15 @@
  *   · the plain-language pairing instructions.
  */
 import { useEffect, useState } from "react";
+import QRCode from "qrcode";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Smartphone, RotateCw, Ban, Radio, QrCode } from "lucide-react";
+import { Smartphone, RotateCw, Ban, Radio, QrCode, Download } from "lucide-react";
 import { LED } from "@/components/console/controls";
 import type { RemoteHostState } from "./hooks/useRemoteHost";
+
+/** One-tap install path for the phone: the newest UDAC Remote release APK. */
+const APK_RELEASES_URL =
+  "https://github.com/abazionkiai/udac-24-dsp-mixing-console/releases/latest";
 
 function fmtRemaining(ms: number): string {
   if (ms <= 0) return "EXPIRED";
@@ -21,11 +26,31 @@ function fmtRemaining(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/** Offline-rendered QR of the releases page — scan with the phone camera. */
+function useReleaseQr(): string | null {
+  const [dataUrl, setDataUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    QRCode.toDataURL(APK_RELEASES_URL, { margin: 1, width: 128, errorCorrectionLevel: "M" })
+      .then((url: string) => {
+        if (alive) setDataUrl(url);
+      })
+      .catch(() => {
+        /* QR is decoration-with-a-link — the URL text is always shown too */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return dataUrl;
+}
+
 export default function RemoteControlPanel({ remote }: { remote: RemoteHostState }) {
   const [now, setNow] = useState(() => Date.now());
   // machine-provided phone address (Electron shell passes ?lanip=&webport=) —
   // null in sandbox/gateway mode where every device uses the same origin
   const [phoneUrl, setPhoneUrl] = useState<string | null>(null);
+  const releaseQr = useReleaseQr();
   useEffect(() => {
     const iv = window.setInterval(() => setNow(Date.now()), 1000);
     try {
@@ -170,6 +195,42 @@ export default function RemoteControlPanel({ remote }: { remote: RemoteHostState
                     code. Codes expire in 10 minutes; rotating instantly invalidates the old one.
                   </span>
                 )}
+              </div>
+
+              {/* get the android app — QR straight to the release APK */}
+              <div className="well px-2.5 py-2 flex items-center gap-2.5">
+                <a
+                  href={APK_RELEASES_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="shrink-0"
+                  title="UDAC Remote releases — signed, installable APK"
+                  aria-label="Open the UDAC Remote releases page"
+                >
+                  {releaseQr ? (
+                    <img
+                      src={releaseQr}
+                      alt="QR code — scan with the phone camera to open the UDAC Remote release page"
+                      width={56}
+                      height={56}
+                      className="rounded-sm bg-white p-0.5"
+                    />
+                  ) : (
+                    <div className="w-[56px] h-[56px] rounded-sm flex items-center justify-center bg-white/10">
+                      <QrCode size={20} className="text-[var(--console-text-faint)]" />
+                    </div>
+                  )}
+                </a>
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <Download size={9} className="text-[var(--sig-cyan)] shrink-0" />
+                    <span className="console-label">GET THE ANDROID APP</span>
+                  </div>
+                  <span className="text-[8px] leading-relaxed text-[var(--console-text-faint)]">
+                    Scan with the phone camera → open in the phone browser (signed in to GitHub) → tap the
+                    release APK → allow “install unknown apps” once → install. Then connect to this console.
+                  </span>
+                </div>
               </div>
 
               {/* policy — read-only switch */}

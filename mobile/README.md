@@ -24,17 +24,27 @@ and the operator can flip phones to read-only or kick them at any time.
 
 ---
 
-## Get the APK (no local toolchain needed)
+## Get the APK (easiest — no local toolchain needed)
 
-The repo builds the APK automatically on GitHub Actions
-(`.github/workflows/build-apk.yml`):
+**The Releases page is the install path:**
 
-- **Actions tab → build-apk → Run workflow** (or push a change under
-  `mobile/`), then download the `udac-remote-apk` artifact.
-- Push a tag (`v1.0.0`) to attach the APKs to a GitHub Release.
-- `UDAC-Remote-debug.apk` is debug-signed and sideload-ready
-  (enable "install unknown apps" once on the phone).
-- `UDAC-Remote-release-unsigned.apk` is for your own release keystore.
+> https://github.com/abazionkiai/udac-24-dsp-mixing-console/releases/latest
+
+The console's **PHONE REMOTE** panel shows a QR of that link — scan it with
+the phone camera, tap `UDAC-Remote-…-release.apk`, allow "install unknown
+apps" once, install. The release APK is **properly signed** with the project
+keystore (committed to this private repo), so future versions upgrade in
+place instead of demanding an uninstall.
+
+How the APK gets there:
+
+- Pushing a **tag** (`v1.0.0`) makes GitHub Actions build both APKs and
+  attach them to a GitHub Release automatically.
+- Pushing changes under `mobile/` (or the workflow) builds **Actions
+  artifacts** (`udac-remote-apk`) — same APKs, downloaded from the Actions
+  run page.
+- `UDAC-Remote-<version>-release.apk` — signed, installable, upgradable.
+- `UDAC-Remote-<version>-debug.apk` — debug-signed fallback.
 
 ## Build it locally (Android Studio)
 
@@ -87,8 +97,12 @@ mobile/
   LAN device. Keep the pairing code gate and read-only policy in mind when
   running on shared networks.
 
-## Release signing (optional, for updates that upgrade in place)
+## Release signing
 
-Generate a keystore once, then add repo secrets `KEYSTORE_BASE64`,
-`KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` and extend the workflow
-with `signingConfig` — the debug APK is fine for personal sideloading.
+The project ships with its own keystore — **`mobile/android/app/udac-release.keystore`**
+(alias `udac-remote`, store/key password `udacremote`) — committed to this
+private repo on purpose, so CI produces APKs with a stable signature and
+in-place upgrades just work. If you ever fork this public: move the keystore
+out (delete it, generate your own, and wire it via repo secrets
+`KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`)
+and treat the old signature as burned.
