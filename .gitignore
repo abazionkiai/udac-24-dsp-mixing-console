@@ -55,3 +55,8 @@ server.log
 # runtime / tooling artifacts
 .zscripts/dev.pid
 tool-results/
+
+# native engine runtime artifacts
+engine/build/
+mini-services/engined/state.json
+/recordings/

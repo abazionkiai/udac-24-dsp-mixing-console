@@ -1,10 +1,11 @@
 "use client";
 /**
- * Engine telemetry hook — polls real AudioContext statistics.
- * (sample rate, latencies, callback stability, DSP node count, xruns)
+ * Engine telemetry hook — serves the native engine's pushed statistics
+ * (sample rate, latencies, callback stability, DSP node count, xruns).
  */
 import { useEffect, useState } from "react";
-import { getEngine, type EngineStats } from "@/lib/audio/engine";
+import { getEngine } from "@/lib/engine/client";
+import { type EngineStats } from "@/lib/engine/types";
 
 export function useEngineStats(active = true): EngineStats {
   const [stats, setStats] = useState<EngineStats>(() => getEngine().getStats());

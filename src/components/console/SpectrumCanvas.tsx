@@ -5,8 +5,8 @@
  * rendering (draws on rAF only when visible).
  */
 import { useEffect, useRef } from "react";
-import { getEngine } from "@/lib/audio/engine";
-import { freqToX, freqLabel, meterDbToNorm } from "@/lib/audio/dsp";
+import { getEngine } from "@/lib/engine/client";
+import { freqToX, freqLabel, meterDbToNorm } from "@/lib/engine/display";
 
 export interface SpectrumCanvasProps {
   height?: number;

@@ -11,9 +11,9 @@ import type {
   PatchModule,
   PatchModuleKind,
   BroadcastDspParams,
-} from "@/lib/audio/engine";
+} from "@/lib/engine/types";
 
-export type { IntelligenceCfg, PatchModule, PatchModuleKind, BroadcastDspParams } from "@/lib/audio/engine";
+export type { IntelligenceCfg, PatchModule, PatchModuleKind, BroadcastDspParams } from "@/lib/engine/types";
 
 /** Channel strip configuration (engine params + console identity) */
 export interface ChannelCfg extends ChannelParams {
@@ -21,7 +21,7 @@ export interface ChannelCfg extends ChannelParams {
 }
 
 /** Re-exported for workspace UIs */
-export type { InputDeviceInfo } from "@/lib/audio/engine";
+export type { InputDeviceInfo } from "@/lib/engine/types";
 
 /**
  * Derive a console channel name from a live input's device label.

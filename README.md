@@ -1,14 +1,16 @@
 # UDAC / UHAC-24 — Universal Digital Audio Console
 
-A **24-channel professional DSP mixing console** that runs in a browser tab —
-a full input-strip-per-channel experience (gain, 48 V, class/Hi-Z/DI, EQ,
-compressor, buses, scenes, metering) built on the **Web Audio API**, with a
-**phone remote app** and a **Windows desktop build**.
+A **24-channel professional DSP mixing console** — a full
+input-strip-per-channel experience (gain, 48 V, class/Hi-Z/DI, EQ,
+compressor, buses, scenes, metering) running on a **native C++20 real-time
+audio engine** (`engine/`, served by the `engined` daemon over a versioned
+control protocol), with a **browser control surface**, a **phone remote
+app**, and a **Windows desktop build**.
 
 ```
         ┌────────────────────────────────────────────────┐
         │  PC — the console (authority: audio engine)    │
-        │  Next.js 16 · TypeScript · Zustand · WebAudio  │
+        │  engined :3010 · C++20 engine · Next.js UI     │
         └──────┬─────────────────────────────▲───────────┘
    http :3000  │                             │ snapshots ≤250 ms · meters 12.5 Hz
    (web page)  │      ┌───────────────┐      │ validated commands

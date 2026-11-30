@@ -17,7 +17,7 @@
  *   HPF — the conditioning filter's own engage (frequency lives on the preamp)
  *   PEQ · DYN · GEQ — processing assigns: select this input + open the surface
  */
-import { getEngine } from "@/lib/audio/engine";
+import { getEngine } from "@/lib/engine/client";
 import { useConsole } from "@/store/consoleStore";
 import type { ChannelCfg } from "@/lib/consoleTypes";
 import { Fader, Knob, LevelMeter, IlluminatedButton } from "@/components/console/controls";

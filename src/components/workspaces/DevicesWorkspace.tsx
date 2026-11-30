@@ -1,22 +1,16 @@
 "use client";
 /**
- * DEVICES — hardware abstraction surface. Enumerates REAL browser audio
- * endpoints (Web Audio HAL), patches live inputs to channels (each channel
- * named from its assigned device), reports engine capabilities honestly,
- * and maps every channel's live input status.
+ * DEVICES — hardware abstraction surface. Enumerates the native engine's
+ * device backends (through engined), patches live inputs to channels (each
+ * channel named from its assigned device), reports engine capabilities
+ * honestly, and maps every channel's live input status.
  */
 import { useEffect, useState } from "react";
 import { Cpu, HardDrive, RefreshCw, Speaker, Usb, VolumeX } from "lucide-react";
-import { getEngine } from "@/lib/audio/engine";
+import { getEngine } from "@/lib/engine/client";
 import { useConsole } from "@/store/consoleStore";
 import { useEngineStats } from "@/components/console/hooks/useEngineStats";
 import { LED } from "@/components/console/controls";
-
-interface DeviceInfo {
-  deviceId: string;
-  kind: string;
-  label: string;
-}
 
 /** Honest status tag for a channel's current input */
 function inputStatus(source: string, inputLabel: string | null, hasFile: boolean): { text: string; live: boolean } {
@@ -27,7 +21,6 @@ function inputStatus(source: string, inputLabel: string | null, hasFile: boolean
 }
 
 export default function DevicesWorkspace() {
-  const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [scanTs, setScanTs] = useState<number | null>(null);
   const channels = useConsole((s) => s.channels);
   const availableInputs = useConsole((s) => s.availableInputs);
@@ -43,50 +36,31 @@ export default function DevicesWorkspace() {
 
   const scan = async (requestPermission = false) => {
     if (requestPermission) await useConsole.getState().refreshInputs(true);
+    else await useConsole.getState().refreshInputs(false);
     await useConsole.getState().refreshOutputs();
-    try {
-      const list = await navigator.mediaDevices.enumerateDevices();
-      setDevices(list.filter((d) => d.kind.startsWith("audio")).map((d) => ({ deviceId: d.deviceId, kind: d.kind, label: d.label || `${d.kind} (permission required)` })));
-      setScanTs(Date.now());
-      useConsole.getState().pushLog("info", "devices", `Device scan complete — ${list.filter((d) => d.kind.startsWith("audio")).length} audio endpoints`);
-    } catch {
-      useConsole.getState().pushLog("warn", "devices", "Device enumeration not permitted in this browser context");
-    }
+    setScanTs(Date.now());
+    const n = useConsole.getState().availableInputs.length + useConsole.getState().availableOutputs.length;
+    useConsole.getState().pushLog("info", "devices", `Engine device scan complete — ${n} endpoints from the native backends`);
   };
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      try {
-        const list = await navigator.mediaDevices.enumerateDevices();
-        const audio = list.filter((d) => d.kind.startsWith("audio"));
-        if (!cancelled) {
-          setDevices(audio.map((d) => ({ deviceId: d.deviceId, kind: d.kind, label: d.label || `${d.kind} (permission required)` })));
-          setScanTs(Date.now());
-        }
-      } catch {
-        if (!cancelled) {
-          useConsole.getState().pushLog("warn", "devices", "Device enumeration not permitted in this browser context");
-        }
+      await useConsole.getState().refreshInputs(false);
+      if (!cancelled) {
+        setScanTs(Date.now());
+        void useConsole.getState().refreshOutputs();
       }
-      if (!cancelled) void useConsole.getState().refreshOutputs();
     })();
 
-    // live availability — rescan inputs and outputs when the OS reports
-    // device plug / unplug, so the endpoint lists stay truthful
+    // live availability — rescan the engine's device backends when the OS
+    // reports device plug / unplug, so the endpoint lists stay truthful
     const md = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
     const onDeviceChange = () => {
       void (async () => {
         await useConsole.getState().refreshInputs(false);
         await useConsole.getState().refreshOutputs();
-        try {
-          const list = await navigator.mediaDevices.enumerateDevices();
-          const audio = list.filter((d) => d.kind.startsWith("audio"));
-          setDevices(audio.map((d) => ({ deviceId: d.deviceId, kind: d.kind, label: d.label || `${d.kind} (permission required)` })));
-          setScanTs(Date.now());
-        } catch {
-          /* enumeration unavailable — keep previous lists */
-        }
+        setScanTs(Date.now());
       })();
     };
     md?.addEventListener?.("devicechange", onDeviceChange);
@@ -96,7 +70,7 @@ export default function DevicesWorkspace() {
     };
   }, []);
 
-  const inputs = devices.filter((d) => d.kind === "audioinput");
+  const inputs = availableInputs;
 
   const monitorLabel =
     monitorOutputId === null
@@ -139,7 +113,7 @@ export default function DevicesWorkspace() {
           <table className="w-full text-[9px] console-num">
             <tbody>
               {[
-                ["BACKEND", "Web Audio API (AudioWorklet ready)"],
+                ["BACKEND", "Native C++ engine (engined · C ABI v1)"],
                 ["STATE", stats.state],
                 ["SAMPLE RATE", stats.sampleRate ? `${stats.sampleRate} Hz` : "—"],
                 ["BASE LATENCY", stats.baseLatencyMs != null ? `${stats.baseLatencyMs.toFixed(2)} ms` : "—"],
@@ -157,10 +131,13 @@ export default function DevicesWorkspace() {
             </tbody>
           </table>
           <p className="text-[8.5px] text-[var(--console-text-faint)] leading-relaxed">
-            Honest HAL statement: browser engines expose ASIO/WASAPI/CoreAudio-class
-            low-latency paths only through the host's Web Audio device layer. Device-level
-            driver control (clocking, preamps, phantom) stays with the OS. All numbers
-            above are measured from the live AudioContext — never simulated.
+            Honest HAL statement: audio runs in the native C++ engine behind the
+            engined daemon — WASAPI (Windows production target), ASIO (gated by the
+            Steinberg SDK licence) and a deterministic virtual backend for CI and
+            offline validation. Device-level driver control (clocking, exclusive
+            mode, channel maps) is negotiated by the engine&apos;s backends; every
+            number above is measured from the live device callback — never
+            simulated.
           </p>
         </div>
 

@@ -9,9 +9,9 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { Crosshair, Waves } from "lucide-react";
-import { getEngine } from "@/lib/audio/engine";
-import type { SubParams } from "@/lib/audio/engine";
-import { crossoverBandResponseDb, freqToX, freqLabel, type SlopeDb } from "@/lib/audio/dsp";
+import { getEngine } from "@/lib/engine/client";
+import type { SubParams } from "@/lib/engine/types";
+import { crossoverBandResponseDb, freqToX, freqLabel, type SlopeDb } from "@/lib/engine/display";
 import { useConsole } from "@/store/consoleStore";
 import { Knob, LevelMeter, IlluminatedButton, ToggleSwitch } from "@/components/console/controls";
 

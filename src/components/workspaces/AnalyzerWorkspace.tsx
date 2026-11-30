@@ -5,8 +5,8 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { Circle, Mic2, Radio, Waves } from "lucide-react";
-import { getEngine } from "@/lib/audio/engine";
-import { freqToX, freqLabel } from "@/lib/audio/dsp";
+import { getEngine } from "@/lib/engine/client";
+import { freqToX, freqLabel } from "@/lib/engine/display";
 import { useConsole } from "@/store/consoleStore";
 import { MeterBridge, IlluminatedButton, Knob, LevelMeter } from "@/components/console/controls";
 
@@ -21,7 +21,7 @@ export default function AnalyzerWorkspace() {
     const eng = getEngine();
     if (!eng.isStarted) return;
     if (!recording) {
-      if (eng.startRecording()) setRecording(true);
+      if (await eng.startRecording()) setRecording(true);
     } else {
       const blob = await eng.stopRecording();
       setRecording(false);

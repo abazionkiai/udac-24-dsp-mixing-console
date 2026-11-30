@@ -4,7 +4,7 @@
  * monitor selection, master trim.
  */
 import { Plus, RefreshCw, Speaker, Trash2, Cable } from "lucide-react";
-import { getEngine } from "@/lib/audio/engine";
+import { getEngine } from "@/lib/engine/client";
 import { useConsole } from "@/store/consoleStore";
 import { Knob, LevelMeter, IlluminatedButton, LED, ToggleSwitch } from "@/components/console/controls";
 

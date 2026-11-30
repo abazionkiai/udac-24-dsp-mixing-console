@@ -7,7 +7,7 @@
  * workspace is reflected everywhere.
  */
 import type { ConsoleConfig } from "@/lib/consoleTypes";
-import { GEQ_BAND_FREQS } from "@/lib/audio/dsp";
+import { GEQ_BAND_FREQS } from "@/lib/engine/display";
 
 export type GraphNodeType =
   | "source"

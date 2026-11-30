@@ -6,8 +6,8 @@
  */
 import { useEffect, useRef } from "react";
 import { Activity } from "lucide-react";
-import { getEngine } from "@/lib/audio/engine";
-import { dbToGain } from "@/lib/audio/dsp";
+import { getEngine } from "@/lib/engine/client";
+import { dbToGain } from "@/lib/engine/display";
 import { useConsole } from "@/store/consoleStore";
 import { Knob, LevelMeter, IlluminatedButton, LED } from "@/components/console/controls";
 import { Pill } from "@/components/console/rack";

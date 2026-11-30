@@ -23,7 +23,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import Link from "next/link";
 import { Smartphone, Power, LogOut, Lock, Radio, RefreshCw, Zap } from "lucide-react";
 import { useRemoteClient, type RemoteClientState } from "./useRemoteClient";
-import type { RemoteChSnapshot, RemoteMeters, RemoteSnapshot } from "@/lib/remote/protocol";
+import type { RemoteChSnapshot, RemoteCommand, RemoteMeters, RemoteSnapshot } from "@/lib/remote/protocol";
 import { UdacMark } from "@/components/console/UdacMark";
 
 // ---------------------------------------------------------------------------
@@ -440,8 +440,9 @@ function PairPhase({ rc }: { rc: RemoteClientState }) {
             </div>
           )}
 
-          {/* code pad — only when a room is actually open */}
-          {(link === "need-code" || link === "kicked" || link === "lost") && (
+          {/* code pad — only when a room is actually open (kept mounted during
+              the pairing handshake so the button can disable while in flight) */}
+          {(link === "need-code" || link === "kicked" || link === "lost" || link === "pairing") && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();

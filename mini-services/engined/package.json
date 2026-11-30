@@ -1,0 +1,14 @@
+{
+  "name": "udac-engined",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Reference host for the UDAC native C++ engine: dlopens the engine via its C ABI and serves the versioned control protocol v1 (WebSocket + HTTP) on :3010.",
+  "scripts": {
+    "dev": "bun --hot index.ts",
+    "start": "bun index.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/bun": "^1.4.5"
+  }
+}

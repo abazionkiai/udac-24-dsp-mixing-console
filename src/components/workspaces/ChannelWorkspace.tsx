@@ -6,8 +6,9 @@
  */
 import { useEffect, useRef } from "react";
 import { AudioLines, FileAudio, Mic, RefreshCw, Waves } from "lucide-react";
-import { getEngine, type SourceType } from "@/lib/audio/engine";
-import { cascadeMagnitudeDb, freqLabel, freqToX } from "@/lib/audio/dsp";
+import { getEngine } from "@/lib/engine/client";
+import { type SourceType } from "@/lib/engine/types";
+import { cascadeMagnitudeDb, freqLabel, freqToX } from "@/lib/engine/display";
 import { useConsole } from "@/store/consoleStore";
 import type { ChannelCfg } from "@/lib/consoleTypes";
 import { Knob, LevelMeter, IlluminatedButton, ToggleSwitch, LED } from "@/components/console/controls";

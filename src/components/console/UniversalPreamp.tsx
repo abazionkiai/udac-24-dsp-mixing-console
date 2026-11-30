@@ -35,7 +35,8 @@
  */
 import { useEffect, useRef, type ReactNode } from "react";
 import { Lock, Radio } from "lucide-react";
-import { getEngine, INST_Z_OPTIONS, INST_PICKUP_MODELS, computeInstLoad, DI_INPUT_Z, DI_NOTCH_DB_MATRIX, DI_PRIMARY_L_H } from "@/lib/audio/engine";
+import { getEngine } from "@/lib/engine/client";
+import { INST_Z_OPTIONS, INST_PICKUP_MODELS, computeInstLoad, DI_INPUT_Z, DI_NOTCH_DB_MATRIX, DI_PRIMARY_L_H } from "@/lib/engine/types";
 import { useConsole } from "@/store/consoleStore";
 import type { ChannelCfg } from "@/lib/consoleTypes";
 import { Fader, Knob, LevelMeter, IlluminatedButton, ToggleSwitch, LED } from "@/components/console/controls";

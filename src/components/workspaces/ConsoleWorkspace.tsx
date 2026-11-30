@@ -23,7 +23,7 @@
  * the strip to that input's own stored settings.
  */
 import { Lock } from "lucide-react";
-import { getEngine } from "@/lib/audio/engine";
+import { getEngine } from "@/lib/engine/client";
 import { useConsole } from "@/store/consoleStore";
 import { Fader, Knob, LevelMeter, IlluminatedButton } from "@/components/console/controls";
 import InputTabBar from "@/components/console/InputTabBar";

@@ -3,7 +3,7 @@
  * OBS INTEGRATION — every professional broadcast control the console offers.
  *
  * TWO COOPERATING LAYERS:
- *  1. BROADCAST MASTERING RACK — a real Web Audio DSP leg dedicated to the
+ *  1. BROADCAST MASTERING RACK — a real native DSP leg dedicated to the
  *     stream (low-cut → presence → speech comp → limiter → mono/A-V stage),
  *     measured with K-weighted LUFS meters and a live waveform scope.
  *  2. OBS STUDIO CONTROL (obs-websocket v5) — scene switching, stream and
@@ -36,8 +36,8 @@ import {
   X,
 } from "lucide-react";
 import { useConsole } from "@/store/consoleStore";
-import { getEngine } from "@/lib/audio/engine";
-import { getObsBridge, obsSourceUrl, obsStreamUrl } from "@/lib/obs/bridgeClient";
+import { getEngine } from "@/lib/engine/client";
+import { obsSourceUrl, obsStreamUrl } from "@/lib/obs/bridgeClient";
 import { obsWsService, type ObsConnectionState } from "@/lib/obs/obsWebSocket";
 import { ArcGauge, IlluminatedButton, Knob, LED, LevelMeter } from "@/components/console/controls";
 

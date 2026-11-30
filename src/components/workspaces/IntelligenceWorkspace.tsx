@@ -12,7 +12,7 @@
  *   smooth 80 ms exponential ramps. The silence gate HOLDS the gain — only
  *   after 2 s of true silence does it crawl back toward unity (1 dB/s).
  *
- *   LIMITER (fast) — the native Web Audio compressor (20:1, 2 ms attack)
+ *   LIMITER (fast) — the native engine's W3C-parity compressor (20:1, 2 ms attack)
  *   plus the harmonic soft ceiling own every peak, sample-accurate and
  *   transparent. The supervisor never races the limiter.
  *
@@ -30,9 +30,9 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { BrainCircuit, ShieldAlert, Waves, RotateCcw, Zap, Activity } from "lucide-react";
-import { getEngine } from "@/lib/audio/engine";
-import type { IntelStatus, IntelSuggestion, LevelerPhase } from "@/lib/audio/engine";
-import { GEQ_BAND_FREQS, freqLabel } from "@/lib/audio/dsp";
+import { getEngine } from "@/lib/engine/client";
+import type { IntelStatus, IntelSuggestion, LevelerPhase } from "@/lib/engine/types";
+import { GEQ_BAND_FREQS, freqLabel } from "@/lib/engine/display";
 import { useConsole } from "@/store/consoleStore";
 import { Knob, LevelMeter, LED } from "@/components/console/controls";
 import { Pill } from "@/components/console/rack";

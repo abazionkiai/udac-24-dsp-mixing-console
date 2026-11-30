@@ -1,0 +1,116 @@
+name: engine
+
+# UDAC NATIVE ENGINE — the C++ real-time audio core.
+#
+# Gate matrix (per the validation contract in the delivery docs):
+#   · ubuntu  — ASan/UBSan build: memory/UB correctness of every path
+#               (RT gates run correctness-only under sanitizers), then a
+#               Release build with the STRICT real-time gates (callback
+#               counts, deadline adherence, xrun budget).
+#   · windows — the production target: WASAPI backend compiles and the full
+#               deterministic suite passes (virtual device; on-device
+#               validation with real hardware is tracked in the capability
+#               matrix, not claimed here).
+#
+# Artifacts on every run:
+#   udac-engine-linux-<sha>  — libudac_engine.so + udac_tool + protocol/v1.md
+#   udac-engine-windows-<sha>— udac_engine.dll + udac_tool.exe + protocol/v1.md
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "engine/**"
+      - ".github/workflows/engine.yml"
+  pull_request:
+    paths:
+      - "engine/**"
+      - ".github/workflows/engine.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: linux (sanitizers + release RT gates)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (ASan + UBSan)
+        run: |
+          cmake -S engine -B engine/build/asan \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DUDAC_BUILD_TOOL=OFF
+
+      - name: Build (sanitized)
+        run: cmake --build engine/build/asan -j "$(nproc)"
+
+      - name: Test (sanitized — correctness gates)
+        working-directory: engine/build/asan
+        run: ctest --output-on-failure
+
+      - name: Configure (Release)
+        run: cmake -S engine -B engine/build/release -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build (release)
+        run: cmake --build engine/build/release -j "$(nproc)"
+
+      - name: Test (release — strict RT gates)
+        working-directory: engine/build/release
+        run: ctest --output-on-failure
+
+      - name: Tool smoke (devices + offline render)
+        run: |
+          engine/build/release/udac_tool devices
+          engine/build/release/udac_tool render 0.25 /tmp/smoke.wav
+          test -s /tmp/smoke.wav
+
+      - name: Upload engine (linux)
+        uses: actions/upload-artifact@v4
+        with:
+          name: udac-engine-linux-${{ github.sha }}
+          path: |
+            engine/build/release/libudac_engine.so*
+            engine/build/release/udac_tool
+            engine/protocol/v1.md
+            engine/include/udac/udac_engine.h
+          if-no-files-found: error
+
+  windows:
+    name: windows (WASAPI production target)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (MSVC, WASAPI on)
+        run: |
+          cmake -S engine -B engine/build/release `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DUDAC_ENABLE_WASAPI=ON
+
+      - name: Build
+        run: cmake --build engine/build/release --config Release -j
+
+      - name: Test (deterministic suite; virtual device)
+        working-directory: engine/build/release
+        run: ctest -C Release --output-on-failure
+
+      - name: Tool smoke (device enumeration incl. WASAPI)
+        run: |
+          engine/build/release/Release/udac_tool.exe devices
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Upload engine (windows)
+        uses: actions/upload-artifact@v4
+        with:
+          name: udac-engine-windows-${{ github.sha }}
+          path: |
+            engine/build/release/Release/udac_engine.dll
+            engine/build/release/Release/udac_tool.exe
+            engine/protocol/v1.md
+            engine/include/udac/udac_engine.h
+          if-no-files-found: error

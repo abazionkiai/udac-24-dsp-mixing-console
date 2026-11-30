@@ -17,8 +17,8 @@
  * scene save/recall serializes the config slice only.
  */
 import { create } from "zustand";
+import { getEngine } from "@/lib/engine/client";
 import {
-  getEngine,
   defaultIntelligence,
   defaultBroadcastDsp,
   defaultPatchModule,
@@ -28,9 +28,8 @@ import {
   type PatchModule,
   type PatchModuleKind,
   type BroadcastDspParams,
-} from "@/lib/audio/engine";
-import { getObsBridge } from "@/lib/obs/bridgeClient";
-import { findPreset } from "@/lib/audio/presets";
+} from "@/lib/engine/types";
+import { findPreset } from "@/lib/engine/presets";
 import type { BridgeStatus } from "@/lib/obs/types";
 import type {
   ChannelParams,
@@ -39,7 +38,7 @@ import type {
   MasterParams,
   SourceType,
   SubParams,
-} from "@/lib/audio/engine";
+} from "@/lib/engine/types";
 import {
   CHANNEL_COLORS,
   deriveChannelName,
@@ -204,7 +203,7 @@ export interface ConsoleState {
   availableOutputs: OutputDeviceInfo[];
   /** selected monitor output endpoint; null = follow the OS/browser default */
   monitorOutputId: string | null;
-  /** whether AudioContext.setSinkId is available in this browser */
+  /** whether the engine supports explicit monitor-sink selection (native: always) */
   outputSinkSupported: boolean;
   /** operator cue switch — local monitor leg silenced (breaks mic loopback/feedback) */
   monitorMuted: boolean;
@@ -686,8 +685,15 @@ export const useConsole = create<ConsoleState>((set, get) => ({
 
   startEngine: async () => {
     const eng = getEngine();
-    if (eng.isStarted) return;
+    // Store-level idempotency. The daemon may already be running (it
+    // auto-starts with restored state — ADR-0001); the surface still needs
+    // its wiring pass (log sink, graph apply, device refresh) exactly once.
+    if (get().engineStarted) return;
     eng.onLog = (level, msg) => get().pushLog(level, "engine", msg);
+    eng.onStateChange = (running) => {
+      if (running && !get().engineStarted) set({ engineStarted: true });
+      if (!running && get().engineStarted) set({ engineStarted: false });
+    };
     try {
       await eng.start();
       engineApplyAll(get().config(), false);
@@ -842,12 +848,12 @@ export const useConsole = create<ConsoleState>((set, get) => ({
       return;
     }
     const rate = eng.sampleRate ?? 48000;
-    const client = getObsBridge();
-    client.startProducer(rate, 2, (st) => set({ obsLink: st }));
-    eng.onObsChunk = (chunk) => client.sendPcm(chunk);
+    // The engined daemon is the bridge PRODUCER: the PCM tap is forwarded
+    // server-side and the browser left the audio path entirely. The client
+    // only mirrors the bridge status the daemon pushes.
+    eng.onObsLink = (st) => set({ obsLink: st as BridgeStatus });
     if (!eng.setObsTap(true)) {
-      eng.onObsChunk = null;
-      client.stopProducer();
+      eng.onObsLink = null;
       return;
     }
     set({ obsTapOn: true });
@@ -857,10 +863,9 @@ export const useConsole = create<ConsoleState>((set, get) => ({
   obsStopFeed: () => {
     const eng = getEngine();
     eng.setObsTap(false);
-    eng.onObsChunk = null;
-    getObsBridge().stopProducer();
+    eng.onObsLink = null;
     if (get().obsTapOn) {
-      set({ obsTapOn: false });
+      set({ obsTapOn: false, obsLink: { ...get().obsLink, link: "off", producer: false } });
       get().pushLog("info", "obs", "OBS bridge feed stopped — tap released, bridge disconnected");
     }
   },

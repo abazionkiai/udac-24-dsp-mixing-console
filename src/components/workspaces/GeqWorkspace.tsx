@@ -19,9 +19,9 @@ import {
   Waves,
   ArrowUpDown,
 } from "lucide-react";
-import { getEngine } from "@/lib/audio/engine";
-import { GEQ_BAND_FREQS, freqToX, freqLabel, clamp } from "@/lib/audio/dsp";
-import { geqResponseDb } from "@/lib/audio/geq31";
+import { getEngine } from "@/lib/engine/client";
+import { GEQ_BAND_FREQS, freqToX, freqLabel, clamp } from "@/lib/engine/display";
+import { geqResponseDb } from "@/lib/engine/geqDisplay";
 import { useConsole } from "@/store/consoleStore";
 import { GEQFader, IlluminatedButton, LED } from "@/components/console/controls";
 import { Pill, LcdNumber } from "@/components/console/rack";

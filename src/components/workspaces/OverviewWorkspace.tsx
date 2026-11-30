@@ -21,9 +21,10 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowRight, Power } from "lucide-react";
-import { getEngine, type IntelStatus, type LevelSample } from "@/lib/audio/engine";
-import { geqResponseDb, GEQ_BAND_FREQS } from "@/lib/audio/geq31";
-import { cascadeMagnitudeDb, freqLabel } from "@/lib/audio/dsp";
+import { getEngine } from "@/lib/engine/client";
+import { type IntelStatus, type LevelSample } from "@/lib/engine/types";
+import { geqResponseDb, GEQ_BAND_FREQS } from "@/lib/engine/geqDisplay";
+import { cascadeMagnitudeDb, freqLabel } from "@/lib/engine/display";
 import { useConsole } from "@/store/consoleStore";
 import { useEngineStats } from "@/components/console/hooks/useEngineStats";
 import { MeterBridge, LED } from "@/components/console/controls";

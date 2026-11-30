@@ -1,9 +1,13 @@
 /**
- * Universal Digital Audio Console — shared DSP mathematics
+ * Universal Digital Audio Console — shared display mathematics.
  *
- * All filter response math mirrors the Web Audio BiquadFilterNode
- * (RBJ Audio-EQ-Cookbook formulas) so that displayed curves match the
- * actual audio processing performed by the engine.
+ * Filter response math mirrors the native engine's biquads (RBJ cookbook,
+ * double-precision coefficients — see engine/src/dsp/biquad.cpp) so displayed
+ * curves match the actual audio processing. This module is pure math: no Web
+ * Audio, no transport, no devices. The Web Audio generator functions that
+ * used to live beside this code (renderPinkNoise / renderWhiteNoise /
+ * renderSweep) died with the in-browser engine — the native engine renders
+ * its own deterministic test sources.
  */
 
 // ---------------------------------------------------------------------------
@@ -56,7 +60,7 @@ const cDiv = (a: Complex, b: Complex): Complex => {
 const cAbs = (a: Complex): number => Math.hypot(a.re, a.im);
 
 // ---------------------------------------------------------------------------
-// Biquad coefficient sets (RBJ cookbook — matches Web Audio implementation)
+// Biquad coefficient sets (RBJ cookbook — matches the native engine)
 // ---------------------------------------------------------------------------
 export type BiquadKind =
   | "peaking"
@@ -249,60 +253,6 @@ export function freqToX(f: number, f0 = 20, f1 = 20000): number {
 /** Inverse of freqToX */
 export function xToFreq(x: number, f0 = 20, f1 = 20000): number {
   return f0 * Math.exp(clamp(x, 0, 1) * Math.log(f1 / f0));
-}
-
-// ---------------------------------------------------------------------------
-// Test-signal generators (rendered to AudioBuffers, looped by the engine)
-// ---------------------------------------------------------------------------
-
-/** Paul Kellet's refined pink noise filter */
-export function renderPinkNoise(ctx: BaseAudioContext, seconds = 4): AudioBuffer {
-  const sr = ctx.sampleRate;
-  const buf = ctx.createBuffer(1, Math.floor(sr * seconds), sr);
-  const d = buf.getChannelData(0);
-  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-  for (let i = 0; i < d.length; i++) {
-    const white = Math.random() * 2 - 1;
-    b0 = 0.99886 * b0 + white * 0.0555179;
-    b1 = 0.99332 * b1 + white * 0.0750759;
-    b2 = 0.969 * b2 + white * 0.153852;
-    b3 = 0.8665 * b3 + white * 0.3104856;
-    b4 = 0.55 * b4 + white * 0.5329522;
-    b5 = -0.7616 * b5 - white * 0.016898;
-    d[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
-    b6 = white * 0.115926;
-  }
-  return buf;
-}
-
-export function renderWhiteNoise(ctx: BaseAudioContext, seconds = 4): AudioBuffer {
-  const sr = ctx.sampleRate;
-  const buf = ctx.createBuffer(1, Math.floor(sr * seconds), sr);
-  const d = buf.getChannelData(0);
-  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * 0.5;
-  return buf;
-}
-
-/** Logarithmic sine sweep 20 Hz → 20 kHz with 1 s silence tail, looped */
-export function renderSweep(ctx: BaseAudioContext, seconds = 5): AudioBuffer {
-  const sr = ctx.sampleRate;
-  const len = Math.floor(sr * seconds);
-  const buf = ctx.createBuffer(1, len, sr);
-  const d = buf.getChannelData(0);
-  const sweepLen = Math.floor(len * 0.8);
-  const f0 = 20;
-  const f1 = Math.min(20000, sr / 2 - 2000);
-  const k = Math.log(f1 / f0);
-  let phase = 0;
-  for (let i = 0; i < sweepLen; i++) {
-    const t = i / sweepLen;
-    const f = f0 * Math.exp(k * t);
-    phase += (2 * Math.PI * f) / sr;
-    // Hann-ish fade at the very start/end to avoid clicks
-    const fade = Math.min(1, i / (sr * 0.01), (sweepLen - i) / (sr * 0.05));
-    d[i] = Math.sin(phase) * 0.5 * fade;
-  }
-  return buf;
 }
 
 // ---------------------------------------------------------------------------

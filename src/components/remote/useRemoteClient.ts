@@ -63,7 +63,7 @@ export interface RemoteClientState {
   deviceName: string;
   setDeviceName: (name: string) => void;
   pair: (code: string) => void;
-  send: (cmd: RemoteCommand, overlayKey?: string, overlayValue?: number | boolean) => void;
+  send: (cmd: RemoteCommand, overlayKey?: string, overlayValue?: number | boolean | string) => void;
   disconnect: () => void;
   metersRef: React.MutableRefObject<RemoteMeters | null>;
   overlayRef: React.MutableRefObject<Overlay>;
@@ -267,7 +267,7 @@ export function useRemoteClient(): RemoteClientState {
     socket.emit("remote:pair", { code, name: deviceNameRef.current || "MY PHONE" });
   }, [setLinkPhase]);
 
-  const send = useCallback((cmd: RemoteCommand, overlayKey?: string, overlayValue?: number | boolean) => {
+  const send = useCallback((cmd: RemoteCommand, overlayKey?: string, overlayValue?: number | boolean | string) => {
     if (overlayKey !== undefined && overlayValue !== undefined) {
       overlayRef.current.set(overlayKey, overlayValue);
     }

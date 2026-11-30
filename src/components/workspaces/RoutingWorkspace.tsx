@@ -28,7 +28,7 @@ import { buildGraph, forwardTrace, reverseTrace, type GraphNode } from "@/lib/gr
 import { useConsole } from "@/store/consoleStore";
 import type { PatchModule } from "@/lib/consoleTypes";
 import { Knob, IlluminatedButton, LevelMeter, ToggleSwitch, LED } from "@/components/console/controls";
-import { getEngine } from "@/lib/audio/engine";
+import { getEngine } from "@/lib/engine/client";
 
 export default function RoutingWorkspace() {
   const channels = useConsole((s) => s.channels);

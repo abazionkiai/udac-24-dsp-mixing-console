@@ -13,7 +13,7 @@
  */
 import { useEffect, useRef, type ReactNode } from "react";
 import { Plus, RefreshCw } from "lucide-react";
-import { getEngine } from "@/lib/audio/engine";
+import { getEngine } from "@/lib/engine/client";
 import { useConsole } from "@/store/consoleStore";
 import type { ChannelCfg } from "@/lib/consoleTypes";
 import { LED } from "@/components/console/controls";

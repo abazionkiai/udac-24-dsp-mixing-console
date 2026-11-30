@@ -22,7 +22,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { io, type Socket } from "socket.io-client";
 import { resolveHub, hubSocketOptions } from "@/lib/remote/hubUrl";
 import { useConsole } from "@/store/consoleStore";
-import { getEngine } from "@/lib/audio/engine";
+import { getEngine } from "@/lib/engine/client";
 import {
   normalizeRemoteCommand,
   peakToDb10,

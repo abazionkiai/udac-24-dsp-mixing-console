@@ -57,8 +57,8 @@
  * known-professional state; routing, device assignments, mutes and faders
  * are intentionally preserved so the operator never loses the room.
  */
-import type { CompState, IntelligenceCfg } from "@/lib/audio/engine";
-import { GEQ_BAND_COUNT } from "@/lib/audio/dsp";
+import type { CompState, IntelligenceCfg } from "@/lib/engine/types";
+import { GEQ_BAND_COUNT } from "@/lib/engine/display";
 
 // ---------------------------------------------------------------------------
 // Audio laws — displayed verbatim in the Restore workspace
