@@ -463,7 +463,7 @@ export default function OverviewWorkspace() {
                     LIMITER {master.limiterOn ? `${master.limiterCeiling} dB` : "BYP"} · OUT {fmtDb(master.outGain)} dB
                   </span>
                   <span className="console-num text-[7.5px] text-[var(--console-text-faint)] leading-snug text-center">
-                    Monitor feed follows one browser output endpoint — route it in OUTPUTS.
+                    Monitor feed follows the engine's monitor path — route it in OUTPUTS.
                   </span>
                 </div>
               </RackModule>

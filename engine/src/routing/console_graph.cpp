@@ -80,6 +80,36 @@ InstLoad computeInstLoad(Pickup pickup, double cablePf, double zIn) {
   return out;
 }
 
+// ---- PEQ band design (wire-code level) ---------------------------------------
+
+int peqSectionCount(uint32_t code) {
+  if (code >= kPeqTypeCount) return 0;
+  return code == static_cast<uint32_t>(PeqType::Tilt) ? 2 : 1;
+}
+
+int designPeqSections(uint32_t code, double freq, double q, double gainDb, double sr,
+                      BiquadCoeffs out[2]) {
+  if (code >= kPeqTypeCount) return 0;
+  switch (static_cast<PeqType>(code)) {
+    // Wire-code order (snapshot.h PeqType) -> dsp FilterType.
+    case PeqType::Peaking: out[0] = designBiquad(FilterType::Peaking, freq, q, gainDb, sr); return 1;
+    case PeqType::LowShelf: out[0] = designBiquad(FilterType::Lowshelf, freq, q, gainDb, sr); return 1;
+    case PeqType::HighShelf: out[0] = designBiquad(FilterType::Highshelf, freq, q, gainDb, sr); return 1;
+    case PeqType::Notch: out[0] = designBiquad(FilterType::Notch, freq, q, 0.0, sr); return 1;
+    case PeqType::LowPass: out[0] = designBiquad(FilterType::Lowpass, freq, q, 0.0, sr); return 1;
+    case PeqType::HighPass: out[0] = designBiquad(FilterType::Highpass, freq, q, 0.0, sr); return 1;
+    case PeqType::Bandpass: out[0] = designBiquad(FilterType::Bandpass, freq, q, 0.0, sr); return 1;
+    case PeqType::Allpass: out[0] = designBiquad(FilterType::Allpass, freq, q, 0.0, sr); return 1;
+    case PeqType::Tilt:
+      // lowshelf(-g/2) + highshelf(+g/2) at the pivot: flat at the pivot,
+      // +/- g/2 dB at the extremes — exactly g dB of broadband tilt.
+      out[0] = designBiquad(FilterType::Lowshelf, freq, q, -gainDb / 2.0, sr);
+      out[1] = designBiquad(FilterType::Highshelf, freq, q, gainDb / 2.0, sr);
+      return 2;
+  }
+  return 0;  // unreachable (code < kPeqTypeCount)
+}
+
 // ============================================================================
 // Builders (control thread)
 // ============================================================================
@@ -125,11 +155,11 @@ void initChannelCommon(ChannelRt* ch, const ChannelParams& p, const BuildEnv& en
   ch->agcTargetDb.store(0.0, std::memory_order_relaxed);
   ch->agcGain.init(1.0); ch->agcGain.setTau(sr, 0.08);
   ch->geq.prepare(sr, nullptr);
-  for (int b = 0; b < 4; ++b) {
+  for (uint32_t b = 0; b < kMaxPeqBands; ++b) {
     ch->peqF[b].init(100.0); ch->peqF[b].setTau(sr, 0.02);
     ch->peqQ[b].init(1.0); ch->peqQ[b].setTau(sr, 0.02);
     ch->peqG[b].init(0.0); ch->peqG[b].setTau(sr, 0.02);
-    ch->peqType[b] = FilterType::Peaking;
+    ch->peqCode[b] = 0u;  // peaking @ gain 0 = identity
   }
   ch->comp.prepare(sr, 2);
   ch->compWet.init(0.0); ch->compWet.setTau(sr, 0.01);
@@ -468,10 +498,12 @@ inline void processChannel(ChannelRt& ch, ConsoleGraph& g, RenderCtx& ctx, uint3
   ch.hpfF.stepN(n); ch.lpfF.stepN(n);
   ch.hpf.setCoeffs(designBiquad(FilterType::Highpass, ch.hpfF.current(), 0.707, 0.0, sr));
   ch.lpf.setCoeffs(designBiquad(FilterType::Lowpass, ch.lpfF.current(), 0.707, 0.0, sr));
-  for (int b = 0; b < 4; ++b) {
+  for (uint32_t b = 0; b < kMaxPeqBands; ++b) {
     ch.peqF[b].stepN(n); ch.peqQ[b].stepN(n); ch.peqG[b].stepN(n);
-    ch.peq[b].setCoeffs(designBiquad(ch.peqType[b], ch.peqF[b].current(), ch.peqQ[b].current(),
-                                    ch.peqG[b].current(), sr));
+    BiquadCoeffs cs[2];
+    const int secs = designPeqSections(ch.peqCode[b], ch.peqF[b].current(),
+                                       ch.peqQ[b].current(), ch.peqG[b].current(), sr, cs);
+    for (int s = 0; s < secs; ++s) ch.peq[b * 2 + s].setCoeffs(cs[s]);
   }
   ch.agcGain.setTarget(dbToGain(ch.agcTargetDb.load(std::memory_order_relaxed)));
   ch.delay.stepQuantum();
@@ -532,8 +564,11 @@ inline void processChannel(ChannelRt& ch, ConsoleGraph& g, RenderCtx& ctx, uint3
     for (uint32_t i = 0; i < n; ++i) ch.geq.process(outL[i], outR[i]);
   }
   // ---- PEQ ----
-  for (int b = 0; b < 4; ++b) {
-    for (uint32_t i = 0; i < n; ++i) ch.peq[b].process(outL[i], outR[i]);
+  for (uint32_t b = 0; b < kMaxPeqBands; ++b) {
+    const int secs = peqSectionCount(ch.peqCode[b]);
+    for (int s = 0; s < secs; ++s) {
+      for (uint32_t i = 0; i < n; ++i) ch.peq[b * 2 + s].process(outL[i], outR[i]);
+    }
   }
   // ---- Channel compressor (wet/dry crossfade + makeup) ----
   {
@@ -1050,11 +1085,8 @@ void applyCmdToGraph(ConsoleGraph& g, SpscRing<Cmd>& graveyard, const Cmd& c) {
       if (p) {
         const uint32_t band = c.b & 0xFF;
         const uint32_t typeCode = (c.b >> 8) & 0xFF;
-        if (band < 4) {
-          static const FilterType types[6] = {
-              FilterType::Peaking, FilterType::Lowshelf, FilterType::Highshelf,
-              FilterType::Notch,   FilterType::Lowpass,  FilterType::Highpass};
-          if (typeCode < 6) p->peqType[band] = types[typeCode];
+        if (band < kMaxPeqBands) {
+          if (typeCode < kPeqTypeCount) p->peqCode[band] = typeCode;
           p->peqF[band].setTarget(c.x);
           p->peqQ[band].setTarget(c.y);
           p->peqG[band].setTarget(c.z);

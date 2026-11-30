@@ -37,10 +37,16 @@ function findLibrary(): string {
   const fromEnv = process.env.UDAC_ENGINE_LIB;
   if (fromEnv && existsSync(fromEnv)) return fromEnv;
   const candidates = [
+    // Linux make-style builds (single-config) ...
     resolve(import.meta.dir, "../../engine/build/release/libudac_engine.so"),
+    // ... and Windows MSVC multi-config builds (cmake --build --config Release
+    // emits build/release/Release/udac_engine.dll).
+    resolve(import.meta.dir, "../../engine/build/release/Release/udac_engine.dll"),
     resolve(import.meta.dir, "../../engine/build/release/udac_engine.dll"),
     resolve(import.meta.dir, "libudac_engine.so"),
     resolve(import.meta.dir, "udac_engine.dll"),
+    resolve(import.meta.dir, "../../engine/dist/udac_engine.dll"),
+    resolve(import.meta.dir, "../../engine/dist/libudac_engine.so"),
   ];
   for (const c of candidates) if (existsSync(c)) return c;
   throw new Error(
@@ -59,6 +65,7 @@ const lib = dlopen(findLibrary(), {
   udac_engine_stop: { args: [PTR], returns: VOID },
   udac_apply_config: { args: [PTR, PTR, PTR, FFIType.usize], returns: I32 },
   udac_apply_channel: { args: [PTR, PTR, PTR, PTR, FFIType.usize], returns: I32 },
+  udac_remove_channel: { args: [PTR, PTR, PTR, FFIType.usize], returns: I32 },
   udac_snapshot: { args: [PTR, PTR, FFIType.usize], returns: FFIType.usize },
   udac_enumerate_devices: { args: [PTR, FFIType.usize], returns: FFIType.usize },
   udac_assign_input: { args: [PTR, PTR, PTR, PTR, FFIType.usize], returns: I32 },
@@ -178,11 +185,23 @@ class EngineHandle {
     if (!this.ok) return { ok: false, error: "engine not created" };
     errBuf.fill(0);
     const cid = cstr(id);
-    const j = cstr(JSON.stringify(channel));
+    // null payload = removal (protocol v1); JSON.stringify(null) === "null",
+    // which the engine's JSON parser reads as a Json null value.
+    const j = cstr(channel === null ? "null" : JSON.stringify(channel));
     const r = lib.symbols.udac_apply_channel(
       this.handle, ptr(cid), ptr(j), ptr(errBuf), errBuf.length
     ) as number;
     return r !== 0 ? { ok: true } : { ok: false, error: readErr() || "applyChannel failed" };
+  }
+
+  removeChannel(id: string): { ok: boolean; error?: string } {
+    if (!this.ok) return { ok: false, error: "engine not created" };
+    errBuf.fill(0);
+    const cid = cstr(id);
+    const r = lib.symbols.udac_remove_channel(
+      this.handle, ptr(cid), ptr(errBuf), errBuf.length
+    ) as number;
+    return r !== 0 ? { ok: true } : { ok: false, error: readErr() || "removeChannel failed" };
   }
 
   snapshot(): unknown {
@@ -234,6 +253,10 @@ class EngineHandle {
 
   setMonitorMuted(muted: boolean): boolean {
     return this.ok && (lib.symbols.udac_set_monitor_muted(this.handle, muted ? 1 : 0) as number) !== 0;
+  }
+
+  setMonitorLevel(db: number): boolean {
+    return this.ok && (lib.symbols.udac_set_monitor_level(this.handle, db) as number) !== 0;
   }
 
   setObsTap(on: boolean): boolean {
@@ -356,28 +379,73 @@ class EngineHandle {
 const engine = new EngineHandle();
 
 // ---------------------------------------------------------------------------
-// Persisted state (audio continuity across daemon restarts, ADR-0001)
+// Persisted state (audio continuity across daemon restarts, ADR-0001).
+// Shape v2: { device, sampleRate, bufferFrames, config }. The v1 shape (a
+// bare ConsoleConfig) still loads — it predates device persistence.
 // ---------------------------------------------------------------------------
 
-function loadPersistedState(): string | null {
-  try {
-    if (existsSync(STATE_PATH)) return readFileSync(STATE_PATH, "utf8");
-  } catch { /* first boot */ }
-  return null;
+interface PersistedState {
+  device: string;
+  sampleRate: number;
+  bufferFrames: number;
+  config: unknown | null;
 }
 
-function persistState(config: unknown): void {
+function loadPersistedState(): PersistedState {
   try {
-    writeFileSync(STATE_PATH, JSON.stringify(config));
+    if (existsSync(STATE_PATH)) {
+      const parsed = JSON.parse(readFileSync(STATE_PATH, "utf8"));
+      if (parsed && typeof parsed === "object" && "config" in parsed && "device" in parsed) {
+        return {
+          device: typeof parsed.device === "string" ? parsed.device : "",
+          sampleRate: Number(parsed.sampleRate) || 48000,
+          bufferFrames: Number(parsed.bufferFrames) || 256,
+          config: parsed.config ?? null,
+        };
+      }
+      // v1 shape: the file was the bare config.
+      return { device: "", sampleRate: 48000, bufferFrames: 256, config: parsed };
+    }
+  } catch { /* first boot or corrupt state: start fresh */ }
+  return { device: "", sampleRate: 48000, bufferFrames: 256, config: null };
+}
+
+function persistState(state: PersistedState): void {
+  try {
+    writeFileSync(STATE_PATH, JSON.stringify(state));
   } catch { /* non-fatal */ }
 }
 
-let currentDevice = "virtual";
+let currentDevice = "";  // "" = the platform default output (engine resolves)
 let currentSampleRate = 48000;
 let currentBufferFrames = 256;
 let currentConfig: unknown = null;
 let lastRecordingPath: string | null = null;
 let obsArmed = false;
+
+/** Persist the full engine state (authoritative snapshot + device). */
+function persistEngineState(): void {
+  currentConfig = engine.snapshot();
+  persistState({
+    device: currentDevice, sampleRate: currentSampleRate,
+    bufferFrames: currentBufferFrames, config: currentConfig,
+  });
+}
+
+/**
+ * Debounced persistence for hot-path mutations (applyChannel, removals,
+ * input assignment, monitor routing): every change schedules a persist
+ * 500 ms later; bursts coalesce into one write. A full `apply` persists
+ * immediately (see the command handler).
+ */
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+function schedulePersist(): void {
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    persistEngineState();
+  }, 500);
+}
 
 // ---------------------------------------------------------------------------
 // obs-bridge producer link (server-to-server; the browser left the audio path)
@@ -482,7 +550,12 @@ function setObsArmed(on: boolean): void {
 }
 
 // ---------------------------------------------------------------------------
-// Telemetry loop
+// Telemetry (cadences per frozen protocol v1: meters 30 Hz, spectrum ~20 Hz
+// per target, stats 2 Hz, intel 4 Hz, events on change, obsBridge 1 Hz while
+// armed). A slow client's socket backpressure drops spectra first, then the
+// heavy pushes — meters always flow (daemon-side policy, never blocks the
+// engine). All telemetry work is skipped entirely while no client is
+// connected; the OBS PCM drain is armed-driven and always runs.
 // ---------------------------------------------------------------------------
 
 function statePayload() {
@@ -495,59 +568,91 @@ function statePayload() {
   };
 }
 
-let tick = 0;
 let lastEventTs = 0;
 
+function broadcastBackpressured(msg: unknown, kind: "spectrum" | "heavy"): void {
+  if (!clients.size) return;
+  const s = JSON.stringify(msg);
+  // A stalled client's socket buffer grows without bound unless the producer
+  // drops. Spectra are the largest, most redundant frames: drop them first
+  // (> 512 KB backlog), then the heavy pushes (> 2 MB). Meters/state/ready
+  // are tiny and are always sent.
+  const limit = kind === "spectrum" ? 512 * 1024 : 2 * 1024 * 1024;
+  for (const c of clients) {
+    try {
+      if (c.getBufferedAmount() > limit) continue;
+      c.send(s);
+    } catch { /* socket died mid-send; close handler reaps it */ }
+  }
+}
+
+function broadcast(msg: unknown): void {
+  if (!clients.size) return;
+  const s = JSON.stringify(msg);
+  for (const c of clients) {
+    try {
+      c.send(s);
+    } catch { /* socket died mid-send */ }
+  }
+}
+
+// Meters: 30 Hz.
 setInterval(() => {
-  tick++;
-  if (!engine.ok) return;
+  if (!engine.ok || !clients.size) return;
   broadcast({ v: PROTOCOL, ev: "meters", meters: engine.readMeters() });
-  if (tick % 2 === 0) { // ~15 Hz per target
-    const post = engine.readSpectrum(0);
-    if (post) broadcast({ v: PROTOCOL, ev: "spectrum", target: 0, binHz: post.binHz, data: post.data });
-    const pre = engine.readSpectrum(1);
-    if (pre) broadcast({ v: PROTOCOL, ev: "spectrum", target: 1, binHz: pre.binHz, data: pre.data });
+}, 33);
+
+// Spectra: 20 Hz per target (50 ms).
+setInterval(() => {
+  if (!engine.ok || !clients.size) return;
+  const post = engine.readSpectrum(0);
+  if (post) broadcastBackpressured({ v: PROTOCOL, ev: "spectrum", target: 0, binHz: post.binHz, data: post.data }, "spectrum");
+  const pre = engine.readSpectrum(1);
+  if (pre) broadcastBackpressured({ v: PROTOCOL, ev: "spectrum", target: 1, binHz: pre.binHz, data: pre.data }, "spectrum");
+}, 50);
+
+// Intel: 4 Hz (250 ms).
+setInterval(() => {
+  if (!engine.ok || !clients.size) return;
+  broadcastBackpressured({ v: PROTOCOL, ev: "intel", status: engine.intelStatus() }, "heavy");
+}, 250);
+
+// Stats + health: 2 Hz (500 ms).
+setInterval(() => {
+  if (!engine.ok || !clients.size) return;
+  broadcastBackpressured({ v: PROTOCOL, ev: "stats", stats: engine.stats(), health: engine.health() }, "heavy");
+}, 500);
+
+// Engine events: polled 2 Hz, forwarded only when new.
+setInterval(() => {
+  if (!engine.ok || !clients.size) return;
+  const evs = engine.events(50);
+  const fresh = evs.filter((e) => e.ts > lastEventTs);
+  if (fresh.length) {
+    lastEventTs = fresh[fresh.length - 1].ts;
+    broadcastBackpressured({ v: PROTOCOL, ev: "events", events: fresh }, "heavy");
   }
-  if (tick % 60 === 0) { // 0.5 Hz
-    broadcast({ v: PROTOCOL, ev: "stats", stats: engine.stats(), health: engine.health() });
-  }
-  if (tick % 2 === 1) { // ~7.5 Hz average (intel poll every 2nd tick ≈ 15 Hz cap not needed; engine cheap)
-    broadcast({ v: PROTOCOL, ev: "intel", status: engine.intelStatus() });
-  }
-  if (tick % 60 === 30) { // ~0.5 Hz: new engine events only
-    const evs = engine.events(50);
-    const fresh = evs.filter((e) => e.ts > lastEventTs);
-    if (fresh.length) {
-      lastEventTs = fresh[fresh.length - 1].ts;
-      broadcast({ v: PROTOCOL, ev: "events", events: fresh });
-    }
-  }
-  if (obsArmed && tick % 30 === 0) { // 1 Hz bridge status while armed
-    broadcast({ v: PROTOCOL, ev: "obsBridge", status: bridgeStatus });
-  }
-  // OBS PCM forwarding (audio path stays server-side; ~25 Hz drain cadence
-  // matches the 21 ms frame flush with headroom).
-  if (obsArmed) {
-    const pcm = engine.obsDrain();
-    if (pcm) sendBridgePcm(pcm);
-  }
-}, 33); // ~30 Hz
+}, 500);
+
+// obsBridge status: 1 Hz while armed.
+setInterval(() => {
+  if (!obsArmed || !clients.size) return;
+  broadcastBackpressured({ v: PROTOCOL, ev: "obsBridge", status: bridgeStatus }, "heavy");
+}, 1000);
+
+// OBS PCM forwarding: ~30 Hz drain cadence matches the 21 ms frame flush
+// with headroom (audio path stays server-side).
+setInterval(() => {
+  if (!obsArmed || !engine.ok) return;
+  const pcm = engine.obsDrain();
+  if (pcm) sendBridgePcm(pcm);
+}, 33);
 
 // ---------------------------------------------------------------------------
 // WebSocket + HTTP server (protocol v1)
 // ---------------------------------------------------------------------------
 
 const clients = new Set<import("bun").ServerWebSocket<unknown>>();
-
-function broadcast(msg: unknown): void {
-  if (!clients.size) return;
-  const s = JSON.stringify(msg);
-  for (const c of clients) c.send(s);
-}
-
-function reply(id: unknown, ok: boolean, result?: unknown, error?: string): void {
-  broadcast({ v: PROTOCOL, id, ok, result, error });
-}
 
 function handleCommand(ws: import("bun").ServerWebSocket<unknown>, msg: Record<string, unknown>): void {
   const { cmd, id } = msg;
@@ -562,14 +667,17 @@ function handleCommand(ws: import("bun").ServerWebSocket<unknown>, msg: Record<s
         });
         return;
       case "start": {
-        const device = typeof msg.device === "string" && msg.device ? msg.device : currentDevice;
+        const device = typeof msg.device === "string" ? msg.device : currentDevice;
         const sampleRate = Number(msg.sampleRate) || currentSampleRate;
         const bufferFrames = Number(msg.bufferFrames) || currentBufferFrames;
         currentDevice = device;
         currentSampleRate = sampleRate;
         currentBufferFrames = bufferFrames;
         const r = engine.start(device, sampleRate, bufferFrames);
-        if (r.ok) broadcast({ v: PROTOCOL, ev: "state", ...statePayload() });
+        if (r.ok) {
+          broadcast({ v: PROTOCOL, ev: "state", ...statePayload() });
+          persistEngineState();
+        }
         done(r.ok, r.ok ? statePayload() : undefined, r.error);
         return;
       }
@@ -586,12 +694,24 @@ function handleCommand(ws: import("bun").ServerWebSocket<unknown>, msg: Record<s
           return;
         }
         const r = engine.applyConfig(config);
-        if (r.ok) { currentConfig = config; persistState(config); }
+        if (r.ok) { currentConfig = config; persistEngineState(); }
         done(r.ok, undefined, r.error);
         return;
       }
       case "applyChannel": {
+        // channel === null removes the channel (protocol v1 removal semantics).
+        if (msg.channel !== null && typeof msg.channel !== "object") {
+          done(false, undefined, "parse: channel must be an object or null");
+          return;
+        }
         const r = engine.applyChannel(String(msg.channelId), msg.channel);
+        if (r.ok) schedulePersist();
+        done(r.ok, undefined, r.error);
+        return;
+      }
+      case "removeChannel": {
+        const r = engine.removeChannel(String(msg.channelId));
+        if (r.ok) schedulePersist();
         done(r.ok, undefined, r.error);
         return;
       }
@@ -603,18 +723,30 @@ function handleCommand(ws: import("bun").ServerWebSocket<unknown>, msg: Record<s
         return;
       case "assignInput": {
         const r = engine.assignInput(String(msg.channelId), String(msg.endpoint));
+        if (r.ok) schedulePersist();
         done(r.ok, undefined, r.error);
         return;
       }
       case "closeInput": {
         // Closing = reassign to the empty endpoint (engine contract).
         const r = engine.assignInput(String(msg.channelId), "");
+        if (r.ok) schedulePersist();
         done(r.ok, undefined, r.error);
         return;
       }
       case "loadFile": {
-        const r = engine.loadFile(String(msg.channelId), String(msg.path));
-        done(r.ok, { path: msg.path }, r.error);
+        // Path policy: only files under the daemon-managed recordings
+        // directory (uploads land there via /upload) are loadable, unless
+        // the operator explicitly opts out for local development.
+        const requested = String(msg.path);
+        const allowed = process.env.UDAC_ENGINE_ALLOW_ANY_PATH === "1" ||
+          (requested.startsWith(RECORDINGS_DIR + "/") || requested.startsWith(RECORDINGS_DIR + "\\"));
+        if (!allowed) {
+          done(false, undefined, `state: path must be under ${RECORDINGS_DIR} (upload via /upload first)`);
+          return;
+        }
+        const r = engine.loadFile(String(msg.channelId), requested);
+        done(r.ok, { path: requested }, r.error);
         return;
       }
       case "setMonitorSink": {
@@ -625,12 +757,22 @@ function handleCommand(ws: import("bun").ServerWebSocket<unknown>, msg: Record<s
       }
       case "setMonitorSource": {
         const r = engine.setMonitorSource(String(msg.sourceId ?? "MAIN"));
+        if (r.ok) schedulePersist();
         done(r.ok, undefined, r.error);
         return;
       }
       case "setMonitorMuted":
         done(engine.setMonitorMuted(!!msg.muted));
         return;
+      case "setMonitorLevel": {
+        const db = Number(msg.db);
+        if (!Number.isFinite(db)) {
+          done(false, undefined, "parse: db must be a finite number");
+          return;
+        }
+        done(engine.setMonitorLevel(db));
+        return;
+      }
       case "setObsTap": {
         setObsArmed(!!msg.on);
         done(true, { armed: obsArmed, bridge: bridgeStatus });
@@ -713,7 +855,7 @@ const server = Bun.serve({
         if (req.method !== "POST") return json({ ok: false, error: "parse: POST required" }, 405);
         return req.json().then((config) => {
           const r = engine.applyConfig(config);
-          if (r.ok) { currentConfig = config; persistState(config); }
+          if (r.ok) { currentConfig = config; persistEngineState(); }
           return r.ok ? json({ ok: true }) : json({ ok: false, error: r.error }, 400);
         }).catch((e) => json({ ok: false, error: `parse: ${(e as Error).message}` }, 400));
       }
@@ -773,10 +915,13 @@ const server = Bun.serve({
         return;
       }
       if (msg.v !== PROTOCOL) {
+        // Frozen contract: refuse unknown major versions with an error and
+        // close the socket (protocol v1 "Versioning").
         ws.send(JSON.stringify({
-          v: PROTOCOL, ev: "unknown",
-          about: `protocol version ${JSON.stringify(msg.v)} is not supported (this daemon speaks v1)`,
+          v: PROTOCOL, ev: "error",
+          error: `protocol version ${JSON.stringify(msg.v)} is not supported (this daemon speaks v1)`,
         }));
+        ws.close(1008, "unsupported protocol version");
         return;
       }
       if (typeof msg.cmd !== "string") {
@@ -794,31 +939,33 @@ const server = Bun.serve({
 // ---------------------------------------------------------------------------
 
 const persisted = loadPersistedState();
-engine.create(persisted ?? undefined);
-if (persisted) {
-  try { currentConfig = JSON.parse(persisted); } catch { currentConfig = null; }
+currentDevice = persisted.device;
+currentSampleRate = persisted.sampleRate;
+currentBufferFrames = persisted.bufferFrames;
+if (persisted.config) {
+  engine.create(JSON.stringify(persisted.config));
+  currentConfig = persisted.config;
+} else {
+  engine.create();
 }
 
 // Audio continuity: restore the last session on boot (safe — restored state
-// starts with every source it had; open sources are silent).
+// starts with every source it had; open sources are silent). Empty device =
+// the platform default output (the engine resolves it; the virtual fallback
+// is logged by the engine itself).
 const boot = engine.start(currentDevice, currentSampleRate, currentBufferFrames);
 console.log(
   `engined: UDAC engine ${ENGINE_VERSION} (ABI ${ABI_VERSION}) on :${PORT} — ` +
   `protocol v${PROTOCOL}, start=${boot.ok ? "ok" : `failed: ${boot.error}`}, ` +
-  `state=${persisted ? "restored" : "fresh"}`
+  `state=${persisted.config ? "restored" : "fresh"}`
 );
 
-process.on("SIGINT", () => {
+function shutdown() {
   setObsArmed(false);
   engine.stop();
   engine.destroy();
   server.stop();
   process.exit(0);
-});
-process.on("SIGTERM", () => {
-  setObsArmed(false);
-  engine.stop();
-  engine.destroy();
-  server.stop();
-  process.exit(0);
-});
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

@@ -37,13 +37,17 @@ app**, and a **Windows desktop build**.
 ```bash
 bun install
 bun run db:push        # SQLite via Prisma
+cmake -S engine -B engine/build/release -DCMAKE_BUILD_TYPE=Release
+cmake --build engine/build/release -j   # the native audio engine
 bun run dev            # console on http://localhost:3000
 ```
 
-Mini-services (run each in its folder with `bun run dev`):
+Then start the engine daemon and the services (run each in its folder with
+`bun run dev`):
 
 | Service | Port | Job |
 |---|---|---|
+| `mini-services/engined` | 3010 | **the engine daemon** — dlopens the native C++ engine and serves control protocol v1 (audio + meters + snapshots); start this or the console has no audio backend |
 | `mini-services/console-sync` | 3030 | live console-state sync between surfaces |
 | `mini-services/obs-bridge` | 3031 | master mix → OBS (WS PCM + HTTP MP3) |
 | `mini-services/remote-hub` | 3035 | phone ↔ PC control broker (pairing, security) |
@@ -66,10 +70,11 @@ with the phone camera. Details, local builds and signing notes:
 
 | Path | Contents |
 |---|---|
-| `src/` | The console app — engine, DSP graph, UI, remote host/client |
+| `src/` | The console app — engine client, schema, UI, remote host/client |
+| `engine/` | **The native C++20 audio engine** — [engine/README.md](engine/README.md) (architecture, backends, test report, limitations) |
 | `src/lib/remote/` | Shared protocol (24 typed commands, clamps, snapshots) |
 | `mobile/` | The Android APK project (Capacitor, committed `android/` tree) |
-| `desktop/` | Electron shell + Windows packaging — [desktop/README.md](desktop/README.md) |
+| `desktop/` | Electron shell + Windows packaging — [desktop/README.md](desktop/README.md) (spawns + supervises engined and ships the native engine) |
 | `mini-services/` | Independent Bun services (see each folder's README) |
 | `prisma/` | Database schema (SQLite) |
 | `scripts/` | Icon generation, standalone bundling helpers |

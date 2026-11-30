@@ -20,7 +20,9 @@ enum class InputClass { Mic, Line, Di };
 enum class Pickup { Single, Humbucker, Bass, Active, Flat };
 enum class DriveChar { Tube, Tape, Trans };
 enum class DiType { Passive, Active };
-enum class PeqType { Peaking, LowShelf, HighShelf, Notch, LowPass, HighPass };
+// Wire-stable PEQ type order (codes == enum values; the graph's command
+// encoder and decoder both rely on this order — see console_graph.h).
+enum class PeqType { Peaking, LowShelf, HighShelf, Notch, LowPass, HighPass, Bandpass, Allpass, Tilt };
 enum class AgcResponse { Slow, Standard, Fast };
 enum class PatchKind { Eq, Delay, Gain, Limiter };
 
@@ -61,7 +63,7 @@ struct ChannelParams {
   bool hpfOn = false; double hpfFreq = 100.0;
   bool lpfOn = false; double lpfFreq = 16000.0;
   bool peqOn = true;
-  std::array<PeqBand, 4> peqBands{};
+  std::array<PeqBand, kMaxPeqBands> peqBands{};
   bool compOn = false;
   CompState comp;
   std::string geqInstanceId;  // "" = no insert
@@ -178,6 +180,9 @@ struct ConsoleConfig {
 // legacy engine ranges; unknown fields are ignored (forward compatibility).
 bool parseConsoleConfig(const Json& j, ConsoleConfig& out, std::string& err);
 Json serializeConsoleConfig(const ConsoleConfig& c);
+
+// Wire names for PEQ band types ("peaking", "lowshelf", ..., "tilt").
+const char* peqBandTypeName(PeqType t);
 
 // Single-channel apply (the hot path): parses a ChannelParams JSON object.
 bool parseChannelParams(const Json& j, ChannelParams& out, std::string& err);

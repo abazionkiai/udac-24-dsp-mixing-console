@@ -85,6 +85,9 @@ PeqType parsePeqType(const std::string& s) {
   if (s == "notch") return PeqType::Notch;
   if (s == "lowpass") return PeqType::LowPass;
   if (s == "highpass") return PeqType::HighPass;
+  if (s == "bandpass") return PeqType::Bandpass;
+  if (s == "allpass") return PeqType::Allpass;
+  if (s == "tilt") return PeqType::Tilt;
   return PeqType::Peaking;
 }
 const char* peqTypeName(PeqType t) {
@@ -94,6 +97,9 @@ const char* peqTypeName(PeqType t) {
     case PeqType::Notch: return "notch";
     case PeqType::LowPass: return "lowpass";
     case PeqType::HighPass: return "highpass";
+    case PeqType::Bandpass: return "bandpass";
+    case PeqType::Allpass: return "allpass";
+    case PeqType::Tilt: return "tilt";
     default: return "peaking";
   }
 }
@@ -119,6 +125,8 @@ bool parseComp(const Json* j, CompState& c) {
 }
 
 }  // namespace
+
+const char* peqBandTypeName(PeqType t) { return peqTypeName(t); }
 
 bool parseChannelParams(const Json& jj, ChannelParams& p, std::string& err) {
   const Json* j = &jj;
@@ -157,11 +165,16 @@ bool parseChannelParams(const Json& jj, ChannelParams& p, std::string& err) {
   p.lpfFreq = clampv(numOr(j, "lpfFreq", 16000.0), 1000.0, 21000.0);
   p.peqOn = boolOr(j, "peqOn", true);
   if (const Json* bands = arrField(j, "peqBands")) {
-    for (size_t i = 0; i < 4; ++i) {
+    // Legacy 4-band payloads forward-fill to the 8-band baseline: missing
+    // bands default to off with a spread frequency ladder (prompt baseline:
+    // at least 8 fully parametric bands; old scenes stay bit-compatible).
+    static const double kPeqDefaultFreqs[kMaxPeqBands] = {100.0, 400.0, 1600.0, 6300.0,
+                                                         200.0, 800.0, 3150.0, 12500.0};
+    for (size_t i = 0; i < kMaxPeqBands; ++i) {
       const Json* b = bands->at(i);
       PeqBand pb;
       if (b) parsePeqBand(b, pb);
-      else { pb = PeqBand{}; pb.freq = i == 0 ? 100.0 : (i == 1 ? 400.0 : (i == 2 ? 1600.0 : 6300.0)); }
+      else { pb = PeqBand{}; pb.freq = kPeqDefaultFreqs[i]; }
       p.peqBands[i] = pb;
     }
   }

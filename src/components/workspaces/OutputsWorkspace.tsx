@@ -209,7 +209,7 @@ export default function OutputsWorkspace() {
           ))}
         </div>
         <p className="text-[8.5px] text-[var(--console-text-faint)] mt-2 leading-relaxed">
-          The MONITOR source follows one browser output endpoint (routed in DEVICES).
+          The MONITOR source follows the engine's monitor path (routed in DEVICES).
           Each logical output above drives its own assigned hardware endpoint
           simultaneously — unassigned outputs stay open and silent. Output devices
           are discovered by the SCAN OUTPUTS / device scan, never assumed.

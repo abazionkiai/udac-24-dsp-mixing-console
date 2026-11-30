@@ -161,7 +161,7 @@ export const HARDWARE_GUIDE = {
         "To the host, UHAC-24 is one class-compliant UAC2 device: the console app's input tabs populate from its 24 inputs (the same reusable preamp/DSP chain), and the DSP master output returns down the same cable into the 8 line outs. Gain, phantom and LINE/INST mode live in hardware and are set from the app through the control link (STM32 → UART → XMOS vendor endpoint → libusb in the Electron host), which is also the hub the phone remote connects to.",
       ],
       bullets: [
-        "24 input tabs ← 24 UAC2 capture channels (browser getUserMedia / Electron host)",
+        "24 input tabs ← 24 UAC2 capture channels (native engine device endpoints)",
         "DSP output → 8 UAC2 playback channels → PCM1690 → balanced outs",
         "Hardware gain/phantom relays + PGA → app UI over vendor EP (same model as X32 remote apps)",
         "Phone remote (pairing over the PC host) controls the same parameters from the mobile layout",

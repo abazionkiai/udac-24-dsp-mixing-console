@@ -62,7 +62,7 @@ int udac_engine_running(udac_engine* h) {
 int udac_engine_start(udac_engine* h, const char* jsonStart, char* err, size_t errCap) {
   if (!h) return 0;
   Engine* e = asEngine(h);
-  std::string device = "virtual";
+  std::string device = "";  // empty = platform default output
   uint32_t rate = 48000, buffer = 256;
   if (jsonStart && jsonStart[0] != '\0') {
     Json j;
@@ -112,6 +112,16 @@ int udac_apply_channel(udac_engine* h, const char* chId, const char* json, char*
   }
   std::string aerr;
   if (!asEngine(h)->applyChannel(chId, j, aerr)) {
+    if (err && errCap) writeStr(err, errCap, aerr);
+    return 0;
+  }
+  return 1;
+}
+
+int udac_remove_channel(udac_engine* h, const char* chId, char* err, size_t errCap) {
+  if (!h || !chId) return 0;
+  std::string aerr;
+  if (!asEngine(h)->removeChannel(chId, aerr)) {
     if (err && errCap) writeStr(err, errCap, aerr);
     return 0;
   }

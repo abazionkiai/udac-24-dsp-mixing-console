@@ -39,7 +39,8 @@ struct StreamInfo {
 };
 
 // Called on the backend's audio thread. in/out are planar, deinterleaved,
-// valid for the call duration only.
+// valid for the call duration only. Either side may be nullptr when the
+// device has no channels in that direction (capture-only, loopback, render).
 using AudioCallback = std::function<void(const float* const* in, float** out, uint32_t frames)>;
 
 class IDevice {
@@ -48,6 +49,10 @@ class IDevice {
   virtual const StreamInfo& info() const = 0;
   virtual bool start(AudioCallback cb, std::string& err) = 0;
   virtual void stop() = 0;
+  // Mid-stream failure diagnostics (control thread; empty when healthy).
+  // Surfaced by the engine into its event log so a pulled cable or an
+  // invalidated exclusive session is reported, not silently ignored.
+  virtual std::string lastError() const { return {}; }
 };
 
 class IDeviceBackend {
@@ -57,6 +62,9 @@ class IDeviceBackend {
   virtual std::vector<DeviceInfo> enumerate() = 0;  // control thread only
   virtual std::unique_ptr<IDevice> open(const std::string& deviceId, const StreamConfig& cfg,
                                         std::string& err) = 0;
+  // Monotonic device-change counter (adds/removes/default switch). Backends
+  // without OS notification support keep the default 0 (never changes).
+  virtual uint64_t changeGeneration() const { return 0; }
 };
 
 // Registry: virtual always; WASAPI on Windows; ASIO when the gated SDK is

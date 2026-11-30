@@ -63,10 +63,22 @@ bool Engine::start(const std::string& deviceId, uint32_t sampleRate, uint32_t bu
   sc.bufferFrames = bufferFrames ? bufferFrames : 256;
   sc.inChannels = 2;
   sc.outChannels = 8;
+  // Empty device id = the platform default output (spec: `start` "defaults
+  // to the default output"): first backend device flagged default+output,
+  // falling back to the always-present virtual device.
+  std::string resolvedDevice = deviceId;
+  if (resolvedDevice.empty()) {
+    for (const auto& d : enumerateAllDevices()) {
+      if (d.isDefault && d.isOutput && !d.loopback) {
+        resolvedDevice = d.id;
+        break;
+      }
+    }
+  }
   auto backends = createBackends();
   for (auto& b : backends) {
     for (const auto& info : b->enumerate()) {
-      if (!deviceId.empty() && info.id == deviceId) {
+      if (!resolvedDevice.empty() && info.id == resolvedDevice) {
         device_ = b->open(info.id, sc, err);
         if (!device_) return false;
         activeDeviceId_ = info.id;
@@ -76,7 +88,15 @@ bool Engine::start(const std::string& deviceId, uint32_t sampleRate, uint32_t bu
     if (device_) break;
   }
   if (!device_) {
-    // Fallback: virtual device (first/default).
+    if (!resolvedDevice.empty()) {
+      // Explicit device requested but not openable/found: surface it, then
+      // fall back to the virtual device (logged, per ADR-0004).
+      log("warn", "requested device not openable: " + resolvedDevice +
+                      (err.empty() ? "" : " (" + err + ")") +
+                      "; fell back to virtual device");
+    } else {
+      log("info", "no platform default output device; using virtual device");
+    }
     VirtualDevice* v = new VirtualDevice();
     if (!v->open(sc, err)) {
       delete v;
@@ -84,7 +104,6 @@ bool Engine::start(const std::string& deviceId, uint32_t sampleRate, uint32_t bu
     }
     device_.reset(v);
     activeDeviceId_ = "virtual";
-    log("warn", "requested device not found; fell back to virtual device");
   }
   deviceInfo_ = device_->info();
   periodNs_ = static_cast<uint64_t>(1e9 * static_cast<double>(deviceInfo_.bufferFrames) /
@@ -143,6 +162,15 @@ bool Engine::start(const std::string& deviceId, uint32_t sampleRate, uint32_t bu
       analysis_.tick(now);
       reclaimer_.tick(now);
       drainGraveyard();
+      // Surface mid-stream device failures (pulled endpoint, invalidated
+      // exclusive session) into the event log exactly once.
+      if (device_) {
+        const std::string de = device_->lastError();
+        if (!de.empty() && de != lastDeviceError_) {
+          lastDeviceError_ = de;
+          log("error", de);
+        }
+      }
       last = now;
       (void)last;
     }
@@ -614,15 +642,16 @@ void Engine::applyChannelParams(const ChannelParams& p, uint32_t slot) {
   enqueueCmd({Cmd::K::ChDelay, slot, 0, clampv(p.delayMs, 0.0, 500.0) / 1000.0, 0, 0, nullptr});
   enqueueCmd({Cmd::K::ChHpf, slot, 0, p.hpfOn ? p.hpfFreq : 5.0, 0, 0, nullptr});
   enqueueCmd({Cmd::K::ChLpf, slot, 0, p.lpfOn ? p.lpfFreq : 21000.0, 0, 0, nullptr});
-  for (int b = 0; b < 4; ++b) {
+  for (uint32_t b = 0; b < kMaxPeqBands; ++b) {
     const PeqBand& band = p.peqBands[b];
-    const bool transparent = !p.peqOn || !band.on ||
-                             ((band.type == PeqType::Peaking || band.type == PeqType::LowShelf ||
-                               band.type == PeqType::HighShelf) && band.gain == 0.0);
-    const uint32_t typeCode = transparent
-                                  ? 0u
-                                  : static_cast<uint32_t>(band.type);  // enum order matches
-    enqueueCmd({Cmd::K::ChPeq, slot, static_cast<uint32_t>(b) | (typeCode << 8),
+    // Gainless types (notch/HP/LP/BP/AP) are active whenever enabled; the
+    // gain-carrying types (peaking/shelves/tilt) are transparent at gain 0.
+    const bool gainless = band.type == PeqType::Notch || band.type == PeqType::LowPass ||
+                          band.type == PeqType::HighPass || band.type == PeqType::Bandpass ||
+                          band.type == PeqType::Allpass;
+    const bool transparent = !p.peqOn || !band.on || (!gainless && band.gain == 0.0);
+    const uint32_t typeCode = transparent ? 0u : static_cast<uint32_t>(band.type);
+    enqueueCmd({Cmd::K::ChPeq, slot, b | (typeCode << 8),
                 transparent ? 100.0 : clampv(band.freq, 10.0, 21000.0),
                 transparent ? 1.0 : std::max(0.1, band.q), transparent ? 0.0 : band.gain, nullptr});
   }
@@ -751,6 +780,9 @@ bool Engine::applyConfig(const Json& j, std::string& err) {
 
 bool Engine::applyChannel(const std::string& id, const Json& j, std::string& err) {
   std::lock_guard<std::mutex> lock(apiMutex_);
+  // Removal semantics (protocol v1): a null channel payload removes the
+  // channel from the config and rebuilds (the client's removeChannel path).
+  if (j.isNull()) return removeChannelLocked(id, err);
   ChannelParams p;
   if (!parseChannelParams(j, p, err)) return false;
   if (p.id != id) { err = "id mismatch"; return false; }
@@ -774,6 +806,30 @@ bool Engine::applyChannel(const std::string& id, const Json& j, std::string& err
     applyChannelParams(p, static_cast<uint32_t>(slot));
   }
   reclaimer_.tick(nowNanos());
+  return true;
+}
+
+bool Engine::removeChannel(const std::string& id, std::string& err) {
+  std::lock_guard<std::mutex> lock(apiMutex_);
+  return removeChannelLocked(id, err);
+}
+
+bool Engine::removeChannelLocked(const std::string& id, std::string& err) {
+  const int slot = channelSlot(id);
+  if (slot < 0) { err = "unknown channel " + id; return false; }
+  cfg_.channels.erase(cfg_.channels.begin() + slot);
+  // Slot indices shift: rebuild the channel array, then refresh every
+  // fader (solo composition) and the leveler table sizing.
+  rebuildChannels();
+  for (uint32_t i = 0; i < cfg_.channels.size() && i < kMaxChannels; ++i) {
+    applyChannelParams(cfg_.channels[i], i);
+  }
+  {
+    std::lock_guard<std::mutex> il(intelMutex_);
+    levelers_.assign(kMaxChannels, LevelerState{});
+  }
+  reclaimer_.tick(nowNanos());
+  log("info", "channel removed: " + id);
   return true;
 }
 
@@ -1598,6 +1654,7 @@ std::string Engine::traceJson(const std::string& chId) {
     for (const auto& b : p.peqBands) {
       Json bj = Json::makeObj();
       bj.set("on", Json::makeBool(b.on));
+      bj.set("type", Json::makeStr(peqBandTypeName(b.type)));
       bj.set("freq", Json::makeNum(b.freq));
       bj.set("q", Json::makeNum(b.q));
       bj.set("gainDb", Json::makeNum(b.gain));
@@ -1777,15 +1834,18 @@ bool Engine::offlineRender(double seconds, const std::string& outWavPath, std::s
       ch->panner.setPan(p.pan);
       ch->mainGain.init(p.mainOn ? 1.0 : 0.0);
       ch->diPadGain.init(p.diOn ? dbToGain(-p.diPadDb) : 1.0);
-      for (int b = 0; b < 4; ++b) {
+      for (uint32_t b = 0; b < kMaxPeqBands; ++b) {
         const PeqBand& band = p.peqBands[b];
-        static const FilterType kPeqMap[6] = {
-            FilterType::Peaking, FilterType::Lowshelf, FilterType::Highshelf,
-            FilterType::Notch, FilterType::Lowpass, FilterType::Highpass};
-        ch->peqType[b] = kPeqMap[static_cast<size_t>(band.type) < 6 ? static_cast<size_t>(band.type) : 0];
-        ch->peqF[b].init(clampv(band.freq, 10.0, 21000.0));
-        ch->peqQ[b].init(std::max(0.1, band.q));
-        ch->peqG[b].init(band.gain);
+        // Mirror the command encoder's transparency rule exactly
+        // (applyChannelParams) so offline renders match live behaviour.
+        const bool gainless = band.type == PeqType::Notch || band.type == PeqType::LowPass ||
+                              band.type == PeqType::HighPass || band.type == PeqType::Bandpass ||
+                              band.type == PeqType::Allpass;
+        const bool transparent = !p.peqOn || !band.on || (!gainless && band.gain == 0.0);
+        ch->peqCode[b] = transparent ? 0u : static_cast<uint32_t>(band.type);
+        ch->peqF[b].init(transparent ? 100.0 : clampv(band.freq, 10.0, 21000.0));
+        ch->peqQ[b].init(transparent ? 1.0 : std::max(0.1, band.q));
+        ch->peqG[b].init(transparent ? 0.0 : band.gain);
       }
       if (p.source == SourceType::Sine) ch->sine.setFreq(p.sineFreq);
     }

@@ -1,8 +1,9 @@
 # UDAC — Windows Desktop App
 
 The whole console ships as a native Windows application: an Electron shell that
-bundles the Next.js standalone server (the same engine, graph and UI) and opens
-it in a dedicated window. No browser, no URL bar, no port to remember.
+bundles the **native audio engine** (engined daemon + `udac_engine.dll`), the
+Next.js standalone server (the same UI) and the phone-remote hub, then opens
+everything in a dedicated window. No browser, no URL bar, no port to remember.
 
 The desktop app uses **the exact same icon as the web app** (browser tab, PWA
 install, taskbar, window title bar, installer, uninstaller) — generated from
@@ -12,8 +13,9 @@ one source: `scripts/make-icons.mjs`.
 
 ```
 desktop/
-  main.js               Electron main process (starts the bundled server, opens the window)
-  preload.js            Safe bridge — the app shows a "DESKTOP APP" pill when present
+  main.js               Electron main process (spawns + supervises engined, hub
+                        and the bundled server, opens the window)
+  preload.js            Safe bridge — "DESKTOP APP" pill + direct engine transport
   package.json          Desktop-only dependencies (electron, electron-builder)
   electron-builder.yml  Windows packaging config (NSIS + portable)
   build/                Icons (icon.ico, icon.png, installerIcon.ico) — generated
@@ -25,18 +27,22 @@ desktop/
 Prerequisites (on your Windows machine):
 
 - Node.js 20+ (with npm)
-- Bun (optional — npm also works for the web app)
+- Bun (engine daemon compile + web toolchain)
+- CMake 3.24+ and a C++20 toolchain (MSVC; for the native engine)
 
 ```powershell
 # 1. web app: install + production build (standalone output)
 npm install            # or: bun install
 npm run build:desktop  # next build + copy static/public into .next/standalone
 
-# 2. desktop shell: install electron toolchain
+# 2. native engine + engined daemon (cmake Release build + bun compile)
+node scripts/build-engine.mjs
+
+# 3. desktop shell: install electron toolchain
 cd desktop
 npm install
 
-# 3. package
+# 4. package
 npm run dist:win
 ```
 
@@ -52,10 +58,13 @@ Output in `desktop/release/`:
 # terminal 1 — web dev server
 bun run dev            # http://localhost:3000
 
-# terminal 2 — remote hub (phone control link)
+# terminal 2 — engine daemon (native audio)
+cd mini-services/engined && bun run dev
+
+# terminal 3 — remote hub (phone control link)
 cd mini-services/remote-hub && bun run dev
 
-# terminal 3 — desktop window pointed at it
+# terminal 4 — desktop window pointed at it
 cd desktop
 npm install            # first time only
 npm run dev
@@ -84,18 +93,25 @@ or kick them at any time from the PHONE REMOTE panel.
 
 ## What the shell does for audio
 
-- **Microphone permission** is granted by the shell
-  (`setPermissionRequestHandler`) — live inputs enumerate without a browser
-  permission prompt.
-- **`setSinkId` output routing works** (Chromium audio stack) — per-output
-  hardware endpoint mapping, virtual cables and the OBS bridge behave exactly
-  like in the browser.
-- **Autoplay policy relaxed** — file players and test generators start
-  immediately; the console engine still requires the operator to press
-  START ENGINE (a deliberate broadcast-style interlock, not a browser limit).
+- **The native engine runs as a supervised child.** The shell spawns the
+  bundled `engined` daemon (`resources/engine/engined.exe`) with
+  `UDAC_ENGINE_LIB` pointing at the bundled `udac_engine.dll`, waits for its
+  `/health` endpoint and restarts it with capped backoff if it ever dies.
+  Audio, metering and snapshots all come from the C++ engine (ADR-0001); the
+  web layer is a control surface.
+- **Direct transport, no gateway.** The preload bridge exposes a loopback
+  engine transport (`ws://127.0.0.1:3010`) to the renderer — the packaged app
+  has no Caddy gateway, so the engine client connects straight to the daemon.
+- **Media permissions** (for the OBS browser-source player if it is ever
+  embedded) are granted by the shell; live capture itself happens inside the
+  native engine's device backends (WASAPI/ASIO), not through Chromium.
+- **Autoplay policy relaxed** — file previews start immediately; the console
+  engine still requires the operator to press START ENGINE (a deliberate
+  broadcast-style interlock, not a browser limit).
 - The bundled server is spawned with `ELECTRON_RUN_AS_NODE` on a free
-  localhost port and killed cleanly on quit; a second launch just focuses the
-  running instance (single-instance lock).
+  localhost port; every child (server, hub, engined) is killed cleanly on
+  quit, and a second launch just focuses the running instance
+  (single-instance lock).
 
 ## Icon pipeline
 

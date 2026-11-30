@@ -12,6 +12,8 @@
 #include "../src/dsp/kweight.h"
 #include "../src/dsp/panner.h"
 #include "../src/dsp/shaper.h"
+#include "../src/routing/console_graph.h"
+#include "../src/routing/snapshot.h"
 
 using namespace udac;
 
@@ -86,6 +88,71 @@ static void testBiquadReference() {
   // Unity: peaking with gain 0 is transparent.
   const BiquadCoeffs id = designBiquad(FilterType::Peaking, 1000, 1.0, 0.0, sr);
   CHECK_NEAR(db(biquadMagnitudeAt(id, 1000, sr)), 0.0, 1e-9);
+
+  // Shelf SHAPE gates (absolute, not implementation-relative): a lowshelf
+  // boosts DC by the full gain and is flat at Nyquist; a highshelf mirrors
+  // it. These would have caught the a2 sign error the consistency checks
+  // above cannot see (fix #5).
+  {
+    const BiquadCoeffs ls = designBiquad(FilterType::Lowshelf, 200, 0.707, 6.0, sr);
+    CHECK_NEAR(db(biquadMagnitudeAt(ls, 20, sr)), 6.0, 0.15);
+    CHECK_NEAR(db(biquadMagnitudeAt(ls, 20000, sr)), 0.0, 0.15);
+    const BiquadCoeffs hs = designBiquad(FilterType::Highshelf, 4000, 0.707, -3.0, sr);
+    CHECK_NEAR(db(biquadMagnitudeAt(hs, 20, sr)), 0.0, 0.15);
+    CHECK_NEAR(db(biquadMagnitudeAt(hs, 20000, sr)), -3.0, 0.15);
+    // Shelf symmetry: at the corner the response is half the shelf gain.
+    CHECK_NEAR(db(biquadMagnitudeAt(ls, 200, sr)), 3.0, 1.0);
+  }
+}
+
+static void testPeqBandDesign() {
+  // Reference checks for the 8-band PEQ section designer (wire codes).
+  const double sr = 48000.0;
+  BiquadCoeffs cs[2];
+
+  // Section counts: 1 per type, 2 for tilt, 0 for unknown codes.
+  CHECK(peqSectionCount(static_cast<uint32_t>(PeqType::Peaking)) == 1);
+  CHECK(peqSectionCount(static_cast<uint32_t>(PeqType::Tilt)) == 2);
+  CHECK(peqSectionCount(99) == 0);
+  CHECK(designPeqSections(99, 1000, 1, 0, sr, cs) == 0);
+
+  // Bandpass (constant 0 dB peak form): unity at centre, strong skirts.
+  {
+    const int n = designPeqSections(static_cast<uint32_t>(PeqType::Bandpass), 1000, 4.0, 0.0, sr, cs);
+    CHECK(n == 1);
+    CHECK_NEAR(db(biquadMagnitudeAt(cs[0], 1000, sr)), 0.0, 0.05);
+    CHECK(db(biquadMagnitudeAt(cs[0], 100, sr)) < -20.0);
+    CHECK(db(biquadMagnitudeAt(cs[0], 10000, sr)) < -20.0);
+  }
+  // Allpass: magnitude exactly unity across the spectrum.
+  {
+    const int n = designPeqSections(static_cast<uint32_t>(PeqType::Allpass), 1000, 1.0, 0.0, sr, cs);
+    CHECK(n == 1);
+    for (double f : {20.0, 100.0, 997.0, 4000.0, 16000.0, 23900.0}) {
+      CHECK_NEAR(db(biquadMagnitudeAt(cs[0], f, sr)), 0.0, 0.001);
+    }
+  }
+  // Tilt (+6 dB at 1 kHz pivot): ~-3 dB at the bottom, ~+3 dB at the top,
+  // flat at the pivot; exactly 6 dB of broadband tilt.
+  {
+    const int n = designPeqSections(static_cast<uint32_t>(PeqType::Tilt), 1000, 0.707, 6.0, sr, cs);
+    CHECK(n == 2);
+    auto magDb = [&](double f) {
+      return db(biquadMagnitudeAt(cs[0], f, sr) * biquadMagnitudeAt(cs[1], f, sr));
+    };
+    CHECK_NEAR(magDb(20.0), -3.0, 0.5);
+    CHECK_NEAR(magDb(20000.0), 3.0, 0.5);
+    CHECK_NEAR(magDb(1000.0), 0.0, 0.5);
+    CHECK_NEAR(magDb(20000.0) - magDb(20.0), 6.0, 0.2);
+  }
+  // Tilt at gain 0 is two identity shelves (the encoder marks it
+  // transparent, but the design itself must also be flat).
+  {
+    const int n = designPeqSections(static_cast<uint32_t>(PeqType::Tilt), 1000, 0.707, 0.0, sr, cs);
+    CHECK(n == 2);
+    const double m = db(biquadMagnitudeAt(cs[0], 997, sr) * biquadMagnitudeAt(cs[1], 997, sr));
+    CHECK_NEAR(m, 0.0, 1e-9);
+  }
 }
 
 static void testLrSummation() {
@@ -333,6 +400,7 @@ static void testKWeightUnity() {
 
 int main() {
   testBiquadReference();
+  testPeqBandDesign();
   testLrSummation();
   testDynamics();
   testPanner();

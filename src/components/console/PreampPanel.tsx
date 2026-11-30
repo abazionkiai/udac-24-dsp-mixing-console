@@ -20,10 +20,11 @@
  *
  * Metering is the GAIN-STAGING tap: post GAIN+PAD+TRIM+DRIVE+Ø, pre
  * delay/filters/EQ. Ride GAIN for ≈ −18 dBFS RMS; the coach line says where
- * you actually are. 48 V is honest: browsers cannot switch hardware phantom
+ * you actually are. 48 V is honest: software cannot switch hardware phantom
  * power, so it is tracked state + an advisory log — the interface must supply
- * it. Browser capture DSP (AEC / noise suppression / AGC) is defeated at
- * getUserMedia — shown as a status chip, not a fake toggle.
+ * it. Live capture is raw: the native engine opens device inputs with no
+ * platform DSP assists in the path (no AEC / NS / AGC) — shown as a status
+ * chip, not a fake toggle.
  *
  * The signal-flow ribbon at the right traces the whole channel with live
  * values (GAIN → PAD → SAT → Ø → HPF → PEQ → DYN → PAN → FADER) — one concept
@@ -135,10 +136,10 @@ export default function PreampPanel() {
           </span>
         </div>
 
-        {/* capture DSP status — already defeated at getUserMedia */}
+        {/* capture path status — raw device input, no platform DSP assists */}
         <div
           className="hidden lg:flex items-center gap-1.5 h-6 px-2 rounded-sm border border-[var(--console-border)] whitespace-nowrap"
-          title="All live captures are opened with echo cancellation, noise suppression and auto gain control DISABLED — the raw, honest input reaches the preamp, like a real line/mic feed. (Browser DSP assists can never be re-enabled on a pro path.)"
+          title="Live captures are raw device inputs opened by the native engine with no platform DSP assists in the path (no echo cancellation, noise suppression or auto gain control) — the honest, unprocessed input reaches the preamp, like a real line/mic feed."
         >
           <LED on={ch.source === "live"} color="green" size={5} />
           <span className="text-[8px] font-bold tracking-widest text-[var(--console-text-dim)]">

@@ -177,7 +177,10 @@ static void testSnapshotCodec() {
       "diPadDb": 15, "diLift": false, "diMainsHz": 60, "diThruOn": true,
       "delayMs": 3.5, "hpfOn": true, "hpfFreq": 120, "peqOn": true,
       "peqBands": [{"on": true, "type": "lowshelf", "freq": 200, "gain": 3, "q": 0.9},
-                   {"on": false}, {"on": false}, {"on": false}],
+                   {"on": false}, {"on": false}, {"on": false},
+                   {"on": true, "type": "bandpass", "freq": 3150, "gain": 0, "q": 2.0},
+                   {"on": true, "type": "tilt", "freq": 1000, "gain": 4, "q": 0.7},
+                   {"on": true, "type": "allpass", "freq": 8000, "gain": 0, "q": 1.0}],
       "compOn": true, "comp": {"on": true, "threshold": -20, "ratio": 4, "attack": 0.02,
                                "release": 0.25, "knee": 6, "makeup": 3},
       "geqInstanceId": "geq-main", "fader": -3.25, "pan": 0.5, "mute": false, "solo": false,
@@ -215,6 +218,17 @@ static void testSnapshotCodec() {
   CHECK(ch.diMainsHz == 60.0);
   CHECK(ch.peqBands[0].type == PeqType::LowShelf);
   CHECK_NEAR(ch.peqBands[0].freq, 200.0, 1e-9);
+  // 8-band baseline: explicit new-type bands parse; a legacy 7-band payload
+  // forward-fills band 8 with the default ladder (off).
+  CHECK(ch.peqBands.size() == kMaxPeqBands);
+  CHECK(ch.peqBands[4].type == PeqType::Bandpass);
+  CHECK_NEAR(ch.peqBands[4].freq, 3150.0, 1e-9);
+  CHECK(ch.peqBands[5].type == PeqType::Tilt);
+  CHECK_NEAR(ch.peqBands[5].gain, 4.0, 1e-9);
+  CHECK(ch.peqBands[6].type == PeqType::Allpass);
+  CHECK(!ch.peqBands[7].on);
+  CHECK_NEAR(ch.peqBands[7].freq, 12500.0, 1e-9);  // default ladder tail
+  CHECK(std::string(peqBandTypeName(PeqType::Tilt)) == "tilt");
   CHECK(ch.comp.ratio == 4.0);
   CHECK(ch.sends.size() == 1 && ch.sends[0].second == -6.5);
   CHECK(cfg.geqInstances.size() == 1);

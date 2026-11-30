@@ -38,7 +38,7 @@ graph (ADR-0005) so every scene, preset and operator habit survives.
 | Module | Path | Contract |
 |---|---|---|
 | `audio_core` | `src/audio_core` | Json codec, WAV I/O, SPSC rings, param smoother, atomic snapshots, reclaimer, RT allocation guard, denormal/NaN scrubbing. |
-| `dsp` | `src/dsp` | RBJ biquads (TDF2, double coefficients), W3C-parity compressor, waveshapers, generators (Kellet pink, log sweep, hum stacks), FFT, BS.1770-5 K-weighting + true peak. |
+| `dsp` | `src/dsp` | RBJ biquads (TDF2, double coefficients — bell/shelf/HP/LP/notch/all-pass/band-pass + the two-section tilt), W3C-parity compressor, waveshapers, generators (Kellet pink, log sweep, hum stacks), FFT, BS.1770-5 K-weighting + true peak. |
 | `routing` | `src/routing` | Console graph (channels→buses→master→crossover→outputs→broadcast), snapshot codec, graph validation, signal trace, command application. |
 | `engine` | `src/engine` | Engine lifecycle, device ownership, telemetry, intelligence supervisor, suggestions, recording, OBS tap, offline render. |
 | `device_backends` | `src/device_backends` | Capability-based backends: `virtual` (deterministic, paced), `wasapi` (Windows), `asio` (gated). |
@@ -49,7 +49,8 @@ graph (ADR-0005) so every scene, preset and operator habit survives.
 Thread model, callback rules and the verification gates live in
 ADR-0003; the C ABI and daemon boundary in ADR-0002; device strategy in
 ADR-0004; parity contract in ADR-0005; loudness in ADR-0006; dependency
-policy in ADR-0007; out-of-process plugins in ADR-0008.
+policy in ADR-0007; out-of-process plugins in ADR-0008; the PEQ 8-band
+baseline, new filter types and the shelf-design fix in ADR-0009.
 
 ## Build & test
 
@@ -95,9 +96,9 @@ control protocol v1 (`protocol/v1.md`) on :3010.
    hardware sync or asynchronous SRC would drift. Outputs beyond the active
    device's channels exist as mix buses only.
 2. **WASAPI on-device validation is pending.** The backend compiles and its
-   unit tests pass in CI (`windows-latest`), but real-driver validation
-   (exclusive mode, format negotiation, loopback against physical hardware)
-   is not yet performed — it is tracked, not claimed.
+   deterministic suite passes in CI (`windows-latest`), but real-driver
+   validation (exclusive mode, format negotiation, loopback against physical
+   hardware) is not yet performed — it is tracked, not claimed.
 3. **ASIO is licence-gated**, not merely compile-gated: the Steinberg ASIO
    SDK agreement must be accepted by the builder; the SDK is never
    redistributed with this repository.
@@ -107,13 +108,33 @@ control protocol v1 (`protocol/v1.md`) on :3010.
 5. **Spectrum frames are JSON/base64 on protocol v1** (~130 KB/s at 20 Hz).
    Fine on localhost/LAN; a binary meters extension is a v2 protocol item if
    WAN control is ever required.
-6. **macOS/Linux are not supported.** No CoreAudio/ALSA/JACK/PipeWire
-   adapters exist in v1.
+6. **macOS/Linux device backends do not exist.** No CoreAudio/ALSA/JACK/
+   PipeWire adapters exist in v1 (the engine core itself builds and passes
+   its deterministic suite on Linux CI).
 7. **Plugin hosting (VST3) is out-of-process by design** (ADR-0008) and not
    yet implemented — no plugin editor, scan or bridge exists in v1. Nothing
    pretends otherwise.
 8. **Uncalibrated SPL displays are relative dB**, never SPL
    (microphone sensitivity/calibration is not implemented).
+9. **The dynamics family is the W3C-parity compressor port** (channel comp,
+   master limiter, sub excursion limiter, clip guard). The prompt's wider
+   family — gate/expander, true-peak brickwall limiter with oversampling,
+   multiband compression, de-esser, transient shaper, sidechain filtering,
+   detector-based dynamic EQ — is **not implemented** in v1.
+10. **Crossovers are IIR Linkwitz-Riley only** (12/24/48 dB/oct, correct
+    LR8 Butterworth-pole Qs). FIR linear-phase crossovers and selectable
+    Butterworth/Bessel topologies are not implemented.
+11. **The measurement suite is digital-domain**: RTA spectra, band energies,
+    BS.1770-5 loudness/true-peak, feedback-risk monitoring. Impulse-response
+    capture, transfer-function magnitude/phase, coherence, delay estimation
+    and RT60 are not implemented (they need a reference/measurement channel
+    architecture, planned with Phase 5).
+12. **Recording is the stereo master mix only.** Multitrack record taps at
+    configurable graph points (per-channel/bus) are not implemented.
+13. **No VCA/fader groups, channel-link groups or automation lanes.**
+    Snapshots/scenes and solo/mute/PFL exist; group control does not.
+14. **GEQ is fixed at 31 ISO bands.** User-configurable graphic band counts
+    (e.g. 15-band) are not implemented.
 
 ## Test report — v1.0.0 (this tree)
 
@@ -121,22 +142,25 @@ Run matrix: `ubuntu` sandbox, gcc 14, CMake 4.4.
 
 | Suite | Checks | ASan+UBSan | Release |
 |---|---|---|---|
-| `test_core` (rings, smoother, json, wav, reclaimer) | 95 | PASS | PASS |
-| `test_dsp` (biquads vs reference, dynamics, generators, FFT, K-weighting/BS.1770-5) | 175 | PASS | PASS |
+| `test_core` (rings, smoother, json, wav, reclaimer, 8-band PEQ codec) | 104 | PASS | PASS |
+| `test_dsp` (biquads vs reference + absolute shelf-shape gates, PEQ section designer incl. bandpass/allpass/tilt, LR summation, dynamics, generators, FFT, K-weighting/BS.1770-5) | 202 | PASS | PASS |
 | `test_graph` (validation, 64×64×32 capacity, trace, builds, partial apply) | 54 | PASS | PASS |
-| `test_engine` (offline render/spectrum, live meters, recording, OBS tap, RT stress, flood, determinism) | 344 | PASS (correctness gates) | PASS (strict RT gates) |
-| `test_intel` (leveler, guard auto/manual, suggestions, events/stats) | 66 | PASS | PASS |
+| `test_engine` (offline render/spectrum, live meters, recording, OBS tap, RT stress with 8-band PEQ + tilt load, flood, removal, determinism) | 351 | PASS (correctness gates) | PASS (strict RT gates) |
+| `test_intel` (leveler, guard auto/manual, suggestions, events/stats) | 67 | PASS | PASS |
 
-Release RT stress evidence (32 channels pink + PEQ + comp + GEQ + crossover,
-48 kHz / 256 frames, virtual backend): 955 callbacks / 5.1 s, last 2.04 ms,
-max 5.35 ms vs 5.33 ms deadline (one boundary graze), **0 xruns, 100 %
-stability**, bit-identical offline determinism across engines. Sanitized runs
-execute the same paths with correctness-only timing gates (documented in the
-test source; sanitizers instrument 2–5× slowdowns by design).
+Release RT stress evidence (32 channels pink + 8-band PEQ (incl. tilt) + comp
++ GEQ + crossover, 48 kHz / 256 frames, virtual backend): 955 callbacks /
+5.1 s, last 2.14 ms, max 5.60 ms vs 5.33 ms deadline (one boundary graze),
+**0 xruns, 100 % stability**, bit-identical offline determinism across
+engines. Sanitized runs execute the same paths with correctness-only timing
+gates (documented in the test source; sanitizers instrument 2–5× slowdowns by
+design).
 
 Protocol conformance: `mini-services/engined/test/proto-smoke.mjs` —
-30 Hz meters, 20 Hz spectra (post 4096 bins / pre 2048), signal trace,
-snapshot round-trip, recording, LUFS — PASS against the running daemon.
+30 Hz meters, 20 Hz spectra (post 4096 bins / pre 2048), 4 Hz intel, 2 Hz
+stats, signal trace, snapshot round-trip, channel removal, monitor level,
+recording, LUFS — PASS against the running daemon (also a CI gate in
+`engine.yml`).
 
 ## Operator safety summary
 

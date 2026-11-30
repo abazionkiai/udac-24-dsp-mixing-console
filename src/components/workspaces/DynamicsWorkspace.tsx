@@ -2,7 +2,8 @@
 /**
  * DYNAMICS — compressor transfer curves + live gain-reduction across all
  * channels, plus the master limiter section. Real DSP: channel compressors
- * are Web Audio DynamicsCompressorNodes; GR is read from the live nodes.
+ * run in the native engine (W3C-parity dynamics, ADR-0005); GR meters poll
+ * the engine's per-channel gain-reduction telemetry.
  */
 import { useEffect, useRef } from "react";
 import { Activity } from "lucide-react";
@@ -82,7 +83,7 @@ export default function DynamicsWorkspace() {
               <Knob label="MAKEUP" unit="dB" value={ch.comp.makeup} min={0} max={24} defaultValue={0} bypassed={!ch.compOn} onChange={(v) => useConsole.getState().updateChannelComp(ch.id, { makeup: v })} fmt={(v) => `+${v.toFixed(1)}`} />
             </div>
             <p className="text-[8.5px] text-[var(--console-text-faint)] leading-relaxed border-t border-[var(--console-border)] pt-3">
-              Detection follows the live DynamicsCompressorNode (peak detector, RMS-ish ballistics).
+              Detection follows the native engine's compressor (peak detector, RMS-ish ballistics).
               The transfer curve is computed from the exact threshold / ratio / knee settings.
             </p>
           </div>
@@ -199,7 +200,7 @@ function TransferCurve({ chId }: { chId: string }) {
           ctx.beginPath();
           for (let i = 0; i <= 200; i++) {
             const inDb = dbMin + ((dbMax - dbMin) * i) / 200;
-            // soft-knee gain computer (mirrors DynamicsCompressorNode)
+            // soft-knee gain computer (mirrors the engine's W3C-parity compressor)
             let outDb: number;
             const over = inDb - threshold;
             if (over <= 0) {

@@ -1,8 +1,10 @@
 // udac_tool: CLI harness - device listing, offline rendering, benchmark,
 // health export (prompt deliverable 4).
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 
 #include "engine/engine.h"
 #include "routing/snapshot.h"

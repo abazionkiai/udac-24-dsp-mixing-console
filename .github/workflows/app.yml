@@ -1,0 +1,71 @@
+name: app
+
+# UDAC CONSOLE APP — the Next.js control surface + the mini-services that
+# are part of the shipped product. The engine has its own workflow
+# (engine.yml); this one guards the web layer that replaced the old
+# in-browser engine: lint + strict typecheck on every change to src/,
+# mini-services (non-engine), and the config surface.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "mini-services/remote-hub/**"
+      - "mini-services/console-sync/**"
+      - "mini-services/obs-bridge/**"
+      - "public/**"
+      - "prisma/**"
+      - "package.json"
+      - "bun.lock"
+      - "tsconfig.json"
+      - "eslint.config.mjs"
+      - ".github/workflows/app.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "mini-services/remote-hub/**"
+      - "mini-services/console-sync/**"
+      - "mini-services/obs-bridge/**"
+      - "public/**"
+      - "prisma/**"
+      - "package.json"
+      - "bun.lock"
+      - "tsconfig.json"
+      - "eslint.config.mjs"
+      - ".github/workflows/app.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-typecheck:
+    name: lint + typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Typecheck (strict)
+        run: bunx tsc --noEmit
+
+      - name: Console-sync smoke (deterministic, no hardware)
+        run: |
+          cd mini-services/console-sync
+          bun install --frozen-lockfile
+          bun test smoke.test.ts

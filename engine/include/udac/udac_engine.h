@@ -41,7 +41,9 @@ UDAC_API int udac_abi_version(void);                 // UDAC_ABI_VERSION
 // with a bigger buffer. err buffers behave the same way.
 
 // ---- Lifecycle ----------------------------------------------------------------
-// jsonStart: {"device":"virtual","sampleRate":48000,"bufferFrames":256}
+// jsonStart: {"device":"","sampleRate":48000,"bufferFrames":256}
+// (device "" = the platform default output; the engine resolves it per
+// ADR-0004 and falls back to the virtual device, logged, when unavailable)
 UDAC_API udac_engine* udac_engine_create(const char* jsonStart, char* err, size_t errCap);
 UDAC_API void udac_engine_destroy(udac_engine* h);
 UDAC_API int udac_engine_running(udac_engine* h);
@@ -52,9 +54,12 @@ UDAC_API void udac_engine_stop(udac_engine* h);
 // Full/partial apply: {"channels":[...],"buses":[...],...} (missing sections
 // keep their current values via defaults of the section parse rules).
 UDAC_API int udac_apply_config(udac_engine* h, const char* json, char* err, size_t errCap);
-// Hot path: a single ChannelParams object.
+// Hot path: a single ChannelParams object. A `null` json payload removes the
+// channel (protocol v1 removal semantics).
 UDAC_API int udac_apply_channel(udac_engine* h, const char* chId, const char* json, char* err,
                                 size_t errCap);
+// Explicit removal (same semantics as applyChannel with a null payload).
+UDAC_API int udac_remove_channel(udac_engine* h, const char* chId, char* err, size_t errCap);
 UDAC_API size_t udac_snapshot(udac_engine* h, char* buf, size_t cap);
 
 // ---- Devices / IO ---------------------------------------------------------------

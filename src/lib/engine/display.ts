@@ -69,7 +69,9 @@ export type BiquadKind =
   | "lowshelf"
   | "highshelf"
   | "notch"
-  | "allpass";
+  | "allpass"
+  | "bandpass"
+  | "tilt";
 
 export interface BiquadSpec {
   kind: BiquadKind;
@@ -148,6 +150,15 @@ export function biquadDesign(spec: BiquadSpec): BiquadCoefs {
       a1 = -2 * cw0;
       a2 = 1 - alpha;
       break;
+    case "bandpass":
+      // RBJ bandpass, constant 0 dB peak gain (matches the native engine).
+      b0 = alpha;
+      b1 = 0;
+      b2 = -alpha;
+      a0 = 1 + alpha;
+      a1 = -2 * cw0;
+      a2 = 1 - alpha;
+      break;
     case "allpass":
       b0 = 1 - alpha;
       b1 = -2 * cw0;
@@ -158,6 +169,20 @@ export function biquadDesign(spec: BiquadSpec): BiquadCoefs {
       break;
   }
   return { b0, b1, b2, a0, a1, a2 };
+}
+
+/**
+ * PEQ band -> biquad spec list (matches the engine's section designer).
+ * Tilt is a two-section design: lowshelf(-g/2) + highshelf(+g/2) at the
+ * pivot — flat at the pivot, ± g/2 dB at the extremes (exactly g dB of
+ * broadband tilt). All other kinds are single sections.
+ */
+export function peqBandSpecs(band: BiquadSpec): EnabledSpec[] {
+  if (band.kind !== "tilt") return [{ ...band }];
+  return [
+    { ...band, kind: "lowshelf", gainDb: -(band.gainDb ?? 0) / 2 },
+    { ...band, kind: "highshelf", gainDb: (band.gainDb ?? 0) / 2 },
+  ];
 }
 
 /** Magnitude (linear) of one biquad at frequency f */
@@ -256,24 +281,11 @@ export function xToFreq(x: number, f0 = 20, f1 = 20000): number {
 }
 
 // ---------------------------------------------------------------------------
-// Meter ballistics helpers
+// Meter ballistics helpers — display only. All PCM analysis happens in the
+// native engine (the level taps arrive as engine-computed {peak, rms});
+// this layer converts dB to normalized scale. The legacy in-tab PCM
+// analyser this module once carried is gone with the web engine.
 // ---------------------------------------------------------------------------
-export interface MeterSample {
-  peak: number; // linear 0..1+
-  rms: number; // linear 0..1+
-}
-
-export function analysePcmBlock(data: Float32Array): MeterSample {
-  let peak = 0;
-  let sumSq = 0;
-  for (let i = 0; i < data.length; i++) {
-    const v = data[i];
-    const av = Math.abs(v);
-    if (av > peak) peak = av;
-    sumSq += v * v;
-  }
-  return { peak, rms: Math.sqrt(sumSq / Math.max(1, data.length)) };
-}
 
 /** dB → normalized 0..1 for meter scale with -60 dB floor */
 export function meterDbToNorm(db: number): number {

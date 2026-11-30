@@ -29,6 +29,15 @@ extraResources:
     to: app-server/.next/static
   - from: ../public
     to: app-server/public
+  # the native audio engine: engined daemon (self-contained executable) +
+  # the engine shared library (built by scripts/build-engine.mjs).
+  # The Electron shell spawns the daemon with UDAC_ENGINE_LIB pointing at
+  # the bundled library and supervises it for the app lifetime.
+  - from: ../engine/dist
+    to: engine
+    filter:
+      - "**/*"
+      - "!*.pdb"
 
 # ONE icon identity — generated from the same source as the web favicon/PWA
 # icons (scripts/make-icons.mjs): taskbar, window, installer, uninstaller.

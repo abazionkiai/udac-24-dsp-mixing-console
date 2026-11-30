@@ -432,7 +432,16 @@ function sanitizeChannels(raw: unknown, buses: BusParams[]): ChannelCfg[] {
     ch.sendOns = sendOns;
     // MAIN assign — default true (a channel feeds the mix unless removed)
     ch.mainOn = rec.mainOn !== false;
-    if (!Array.isArray(ch.peqBands) || ch.peqBands.length !== 4) ch.peqBands = defaultPeqBands();
+    // PEQ: 8-band baseline. Legacy 4-band scenes keep their bands and gain
+    // the new ones off (matching the engine parser's forward-fill ladder).
+    if (!Array.isArray(ch.peqBands) || ch.peqBands.length < 4) {
+      ch.peqBands = defaultPeqBands();
+    } else if (ch.peqBands.length !== 8) {
+      const bands = [...ch.peqBands].slice(0, 8);
+      const fresh = defaultPeqBands();
+      while (bands.length < 8) bands.push(fresh[bands.length]);
+      ch.peqBands = bands;
+    }
     if (!ch.comp || typeof ch.comp !== "object") ch.comp = defaultComp();
     ch.fader = Number.isFinite(ch.fader) ? Math.max(-60, Math.min(10, ch.fader)) : 0;
     ch.pan = Number.isFinite(ch.pan) ? Math.max(-1, Math.min(1, ch.pan)) : 0;

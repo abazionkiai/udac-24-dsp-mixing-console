@@ -1,7 +1,8 @@
 "use client";
 /**
  * ANALYZER — RTA spectrum, spectrogram waterfall, master metering, and the
- * master-bus recorder. All measurement taps are real AnalyserNodes.
+ * master-bus recorder. All measurement taps come from the native engine's
+ * analysis thread (protocol v1 spectrum pushes).
  */
 import { useEffect, useRef, useState } from "react";
 import { Circle, Mic2, Radio, Waves } from "lucide-react";
@@ -57,7 +58,7 @@ export default function AnalyzerWorkspace() {
         {recUrl && (
           <a
             href={recUrl}
-            download="udac-master.webm"
+            download="udac-master.wav"
             className="h-7 px-3 rounded-sm border border-[var(--console-green-dim)] text-[9px] tracking-widest text-[var(--console-green)] hover:bg-[var(--console-green)]/10 flex items-center"
           >
             DOWNLOAD
@@ -98,7 +99,7 @@ export default function AnalyzerWorkspace() {
               ))}
             </select>
             <p className="text-[8.5px] text-[var(--console-text-faint)] leading-relaxed">
-              The monitor selector routes the chosen bus/band to the browser output —
+              The monitor selector routes the chosen bus/band through the engine's monitor path —
               what you hear is exactly the post-chain signal of that path.
             </p>
           </div>
@@ -125,7 +126,7 @@ export default function AnalyzerWorkspace() {
           <div className="border-t border-[var(--console-border)] pt-2">
             <p className="text-[8.5px] text-[var(--console-text-faint)] leading-relaxed">
               Internal digital measurements only. Acoustic (SPL / transfer function)
-              measurement requires an external calibrated microphone — the browser
+              measurement requires an external calibrated microphone — the native
               engine exposes input devices in DEVICES.
             </p>
           </div>

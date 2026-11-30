@@ -39,18 +39,26 @@ BiquadCoeffs designBiquad(FilterType type, double freq, double q, double gainDb,
       c.a2 = 1.0 - alpha;
       break;
     case FilterType::Lowshelf:
+      // RBJ cookbook lowshelf. NOTE the a2 structure: a0 = (A+1) + (A-1)cw0
+      // + 2sqrt(A)*alpha, and a2 = a0 with the ALPHA term negated —
+      // (A+1) + (A-1)*cw0 - 2sqrt(A)*alpha. (Fix #5: the legacy parity port
+      // carried the alpha term with the wrong sign in a2, which turned every
+      // shelf into a broken resonant notch; the consistency-only reference
+      // tests could not see it, so absolute shape gates were added.)
       c.b0 = A * ((A + 1.0) - (A - 1.0) * cw0 + sqA2a);
       c.b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cw0);
       c.b2 = A * ((A + 1.0) - (A - 1.0) * cw0 - sqA2a);
       c.a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cw0);
-      c.a2 = (A + 1.0) + (A - 1.0) * cw0 + sqA2a;
+      c.a2 = (A + 1.0) + (A - 1.0) * cw0 - sqA2a;
       break;
     case FilterType::Highshelf:
+      // RBJ cookbook highshelf: a0 = (A+1) - (A-1)*cw0 + 2sqrt(A)*alpha,
+      // a2 = (A+1) - (A-1)*cw0 - 2sqrt(A)*alpha.
       c.b0 = A * ((A + 1.0) + (A - 1.0) * cw0 + sqA2a);
       c.b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cw0);
       c.b2 = A * ((A + 1.0) + (A - 1.0) * cw0 - sqA2a);
       c.a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cw0);
-      c.a2 = (A + 1.0) - (A - 1.0) * cw0 + sqA2a;
+      c.a2 = (A + 1.0) - (A - 1.0) * cw0 - sqA2a;
       break;
     case FilterType::Notch:
       c.b0 = 1.0;
@@ -66,6 +74,14 @@ BiquadCoeffs designBiquad(FilterType type, double freq, double q, double gainDb,
       c.a1 = -2.0 * cw0;
       c.a2 = 1.0 - alpha;
       break;
+    case FilterType::Bandpass:
+      // RBJ bandpass, constant 0 dB peak gain (unity at the centre).
+      c.b0 = alpha;
+      c.b1 = 0.0;
+      c.b2 = -alpha;
+      c.a1 = -2.0 * cw0;
+      c.a2 = 1.0 - alpha;
+      break;
   }
   // Normalize by a0.
   double a0 = 1.0;
@@ -74,7 +90,8 @@ BiquadCoeffs designBiquad(FilterType type, double freq, double q, double gainDb,
     case FilterType::Lowpass:
     case FilterType::Highpass:
     case FilterType::Notch:
-    case FilterType::Allpass: a0 = 1.0 + alpha; break;
+    case FilterType::Allpass:
+    case FilterType::Bandpass: a0 = 1.0 + alpha; break;
     case FilterType::Lowshelf: a0 = (A + 1.0) + (A - 1.0) * cw0 + sqA2a; break;
     case FilterType::Highshelf: a0 = (A + 1.0) - (A - 1.0) * cw0 + sqA2a; break;
   }

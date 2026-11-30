@@ -8,7 +8,7 @@ import { useEffect, useRef } from "react";
 import { AudioLines, FileAudio, Mic, RefreshCw, Waves } from "lucide-react";
 import { getEngine } from "@/lib/engine/client";
 import { type SourceType } from "@/lib/engine/types";
-import { cascadeMagnitudeDb, freqLabel, freqToX } from "@/lib/engine/display";
+import { cascadeMagnitudeDb, freqLabel, freqToX, peqBandSpecs } from "@/lib/engine/display";
 import { useConsole } from "@/store/consoleStore";
 import type { ChannelCfg } from "@/lib/consoleTypes";
 import { Knob, LevelMeter, IlluminatedButton, ToggleSwitch, LED } from "@/components/console/controls";
@@ -260,7 +260,7 @@ export default function ChannelWorkspace() {
               />
             </div>
             <div className="flex-1" />
-            <IlluminatedButton label="PEQ ON" size="sm" color="amber" active={ch.peqOn} onClick={() => update(ch.id, { peqOn: !ch.peqOn })} title="PEQ — parametric EQ in circuit (4 fully parametric bands)" />
+            <IlluminatedButton label="PEQ ON" size="sm" color="amber" active={ch.peqOn} onClick={() => update(ch.id, { peqOn: !ch.peqOn })} title="PEQ — parametric EQ in circuit (8 fully parametric bands)" />
           </div>
 
           {/* PEQ response */}
@@ -268,7 +268,7 @@ export default function ChannelWorkspace() {
             <PeqCanvas chId={ch.id} />
           </div>
 
-          {/* PEQ bands */}
+          {/* PEQ bands (8-band parametric baseline) */}
           <div className="grid grid-cols-4 gap-2">
             {ch.peqBands.map((b, i) => (
               <div key={i} className="console-panel-inset p-2 space-y-2">
@@ -295,9 +295,12 @@ export default function ChannelWorkspace() {
                   <option value="notch">NOTCH</option>
                   <option value="lowpass">LPF</option>
                   <option value="highpass">HPF</option>
+                  <option value="bandpass">BAND-PASS</option>
+                  <option value="allpass">ALL-PASS</option>
+                  <option value="tilt">TILT</option>
                 </select>
                 <Knob
-                  size="sm" label="FREQ" unit="Hz" value={b.freq} min={20} max={20000} taper="log" defaultValue={[100, 400, 1600, 6300][i]}
+                  size="sm" label="FREQ" unit="Hz" value={b.freq} min={20} max={20000} taper="log" defaultValue={[100, 400, 1600, 6300, 200, 800, 3150, 12500][i] ?? 1000}
                   bypassed={!b.on} onChange={(v) => updateBand(ch.id, i, { freq: Math.round(v) })}
                   fmt={(v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v.toFixed(0))}
                 />
@@ -456,14 +459,12 @@ function PeqCanvas({ chId }: { chId: string }) {
       ctx.fillText("PEQ BYPASSED", w / 2 - 40, h / 2);
       return;
     }
-    const specs = ch.peqBands.map((b) => ({
-      kind: b.type === "lowpass" ? ("lowpass" as const) : b.type === "highpass" ? ("highpass" as const) : b.type === "notch" ? ("notch" as const) : b.type === "lowshelf" ? ("lowshelf" as const) : b.type === "highshelf" ? ("highshelf" as const) : ("peaking" as const),
-      freq: b.freq,
-      q: b.q,
-      gainDb: b.gain,
-      sampleRate: 48000,
-      enabled: b.on,
-    }));
+    // Band specs through the shared designer (tilt expands to a shelf pair —
+    // identical math to the native engine's section designer).
+    const specs = ch.peqBands.flatMap((b) =>
+      peqBandSpecs({ kind: b.type, freq: b.freq, q: b.q, gainDb: b.gain, sampleRate: 48000 })
+        .map((s) => ({ ...s, enabled: b.on }))
+    );
     ctx.beginPath();
     for (let i = 0; i <= 200; i++) {
       const f = 20 * Math.pow(1000, i / 200);
@@ -483,7 +484,8 @@ function PeqCanvas({ chId }: { chId: string }) {
     ch.peqBands.forEach((b, i) => {
       if (!b.on) return;
       const x = freqToX(b.freq) * w;
-      const y = yFor(b.type.includes("pass") || b.type === "notch" ? 0 : b.gain);
+      const gainless = b.type.includes("pass") || b.type === "notch";
+      const y = yFor(gainless ? 0 : b.type === "tilt" ? b.gain / 2 : b.gain);
       ctx.beginPath();
       ctx.arc(x, y, 4, 0, Math.PI * 2);
       ctx.fillStyle = ch.color;

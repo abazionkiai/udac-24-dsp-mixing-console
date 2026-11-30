@@ -17,6 +17,7 @@ enum class FilterType {
   Highshelf,
   Notch,
   Allpass,
+  Bandpass,
 };
 
 struct BiquadCoeffs {

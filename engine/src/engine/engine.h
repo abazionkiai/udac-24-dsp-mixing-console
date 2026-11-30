@@ -54,6 +54,8 @@ class Engine {
   // ---- Control (all from the daemon/FFI thread; serialized by apiMutex) ----
   bool applyConfig(const Json& j, std::string& err);
   bool applyChannel(const std::string& id, const Json& j, std::string& err);
+  // Channel removal (protocol v1 applyChannel with a null payload).
+  bool removeChannel(const std::string& id, std::string& err);
   std::string snapshotJson();
   bool assignInput(const std::string& chId, const std::string& endpointId, std::string& err);
   bool closeInput(const std::string& chId, std::string& err);
@@ -133,6 +135,7 @@ class Engine {
   void rebuildBroadcast();
   void applyChannelParams(const ChannelParams& p, uint32_t slot);
   void diffChannel(const ChannelParams& oldP, const ChannelParams& newP, uint32_t slot);
+  bool removeChannelLocked(const std::string& id, std::string& err);
   void applyAllInitialParams();
   GeqCurveHolder* curveById(const std::string& id);
   void publishCurve(const std::string& id, const std::array<double, kGeqBands>& programmed,
@@ -168,6 +171,7 @@ class Engine {
   std::thread supervisorThread_, analysisThread_;
   std::atomic<bool> running_{false};
   std::atomic<bool> threadsRun_{false};
+  std::string lastDeviceError_;  // analysis-thread only (dedup for event log)
 
   // Telemetry (audio thread writes, control reads).
   std::atomic<uint64_t> cbCount_{0}, cbXruns_{0}, cbTotal_{0};

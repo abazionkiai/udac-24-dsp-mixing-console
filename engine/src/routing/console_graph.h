@@ -189,9 +189,11 @@ struct ChannelRt {
   GeqInsert geq;                              // channel insert (bypassed without curve)
   const GeqCurveHolder* geqCurve = nullptr;   // borrowed
 
-  std::array<BiquadStereo, 4> peq;
-  std::array<Smoother, 4> peqF, peqQ, peqG;
-  std::array<FilterType, 4> peqType{};
+  // PEQ: 8 bands, 1-2 cascaded biquad sections each (tilt = shelf pair).
+  // peqCode carries the wire-stable type code (PeqType order, snapshot.h).
+  std::array<BiquadStereo, kMaxPeqBands * 2> peq;
+  std::array<Smoother, kMaxPeqBands> peqF, peqQ, peqG;
+  std::array<uint32_t, kMaxPeqBands> peqCode{};
 
   DynamicsCompressor comp;
   Smoother compWet, compDry, compMakeup;
@@ -442,6 +444,18 @@ struct InstLoad {
   double f0 = 28000.0, q = 0.7071, peakDb = 0.0, makeupDb = 0.0;
 };
 InstLoad computeInstLoad(Pickup pickup, double cablePf, double zIn);
+
+// ---- PEQ band design (wire-code level) ----------------------------------------
+// Number of valid wire type codes (== PeqType count in snapshot.h).
+inline constexpr uint32_t kPeqTypeCount = 9;
+// Section count for a wire type code (0 = unknown code; 2 = tilt shelf pair).
+int peqSectionCount(uint32_t code);
+// Designs the 1-2 biquad sections for a band from its wire type code and
+// smoothed parameters. Writes up to 2 coefficient sets; returns the count.
+// Tilt = lowshelf(-g/2) + highshelf(+g/2) at the pivot frequency: flat at
+// the pivot, +/- g/2 dB at the extremes, exactly g dB total tilt.
+int designPeqSections(uint32_t code, double freq, double q, double gainDb, double sr,
+                      BiquadCoeffs out[2]);
 
 // Apply one command to a graph (audio thread at block boundary; also used
 // by the offline renderer without concurrency).

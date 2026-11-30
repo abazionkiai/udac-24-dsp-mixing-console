@@ -133,10 +133,31 @@ class EngineClient {
   // Transport
   // ==========================================================================
 
+  /**
+   * Packaged desktop mode: the Electron shell spawns engined locally and the
+   * preload bridge exposes a direct transport (no gateway in the packaged
+   * app). Dev/browser mode routes through the gateway's port transform.
+   */
+  private desktopDirect(): { ws: string; http: string } | null {
+    if (typeof window === "undefined") return null;
+    const d = (window as { udacDesktop?: { engineDirect?: { ws: string; http: string } } })
+      .udacDesktop;
+    return d?.engineDirect ?? null;
+  }
+
   private wsUrl(): string | null {
     if (typeof window === "undefined") return null;
+    const direct = this.desktopDirect();
+    if (direct) return direct.ws;
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     return `${proto}//${window.location.host}/?XTransformPort=3010`;
+  }
+
+  /** Absolute URL for an engine HTTP route (health/upload/recording). */
+  private httpUrl(path: string): string {
+    const direct = this.desktopDirect();
+    if (direct) return `${direct.http}${path}`;
+    return `${path}${path.includes("?") ? "&" : "?"}XTransformPort=3010`;
   }
 
   private connect(): void {
@@ -338,7 +359,7 @@ class EngineClient {
    */
   async ensureInputPermission(): Promise<boolean> {
     try {
-      const res = await fetch("/health?XTransformPort=3010", { cache: "no-store" });
+      const res = await fetch(this.httpUrl("/health"), { cache: "no-store" });
       if (res.ok) return true;
     } catch { /* fallthrough */ }
     return this.ws?.readyState === WebSocket.OPEN;
@@ -541,7 +562,7 @@ class EngineClient {
     try {
       const form = new FormData();
       form.append("file", file, file.name);
-      const res = await fetch("/upload?XTransformPort=3010", { method: "POST", body: form });
+      const res = await fetch(this.httpUrl("/upload"), { method: "POST", body: form });
       if (!res.ok) return false;
       const body = (await res.json()) as { ok: boolean; path?: string; error?: string };
       if (!body.ok || !body.path) return false;
@@ -583,7 +604,7 @@ class EngineClient {
     const r = await this.request<{ path: string | null }>("recordStop");
     if (!r.ok || !r.result?.path) return null;
     try {
-      const res = await fetch("/recording/latest?XTransformPort=3010", { cache: "no-store" });
+      const res = await fetch(this.httpUrl("/recording/latest"), { cache: "no-store" });
       if (!res.ok) return null;
       return await res.blob();
     } catch {

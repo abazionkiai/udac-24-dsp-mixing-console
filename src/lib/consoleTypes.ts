@@ -159,11 +159,18 @@ export const CHANNEL_COLORS = [
 ];
 
 export function defaultPeqBands() {
+  // 8-band parametric baseline (production prompt). The first four match the
+  // legacy 4-band defaults so old scenes look identical; bands 5-8 fill the
+  // gaps (engine parser uses the same ladder for absent bands).
   return [
     { on: false, type: "peaking" as const, freq: 100, gain: 0, q: 1 },
     { on: false, type: "peaking" as const, freq: 400, gain: 0, q: 1 },
     { on: false, type: "peaking" as const, freq: 1600, gain: 0, q: 1 },
     { on: false, type: "peaking" as const, freq: 6300, gain: 0, q: 1 },
+    { on: false, type: "peaking" as const, freq: 200, gain: 0, q: 1 },
+    { on: false, type: "peaking" as const, freq: 800, gain: 0, q: 1 },
+    { on: false, type: "peaking" as const, freq: 3150, gain: 0, q: 1 },
+    { on: false, type: "peaking" as const, freq: 12500, gain: 0, q: 1 },
   ];
 }
 

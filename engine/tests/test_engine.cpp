@@ -97,11 +97,11 @@ static Json stressConfig(int nch) {
     ch.set("sourceLevel", Json::makeNum(-12.0));
     ch.set("peqOn", Json::makeBool(true));
     Json bands = Json::makeArr();
-    const double freqs[4] = {100, 400, 1600, 6300};
-    for (int b = 0; b < 4; ++b) {
+    const double freqs[kMaxPeqBands] = {100, 400, 1600, 6300, 200, 800, 3150, 12500};
+    for (uint32_t b = 0; b < kMaxPeqBands; ++b) {
       Json bj = Json::makeObj();
       bj.set("on", Json::makeBool(true));
-      bj.set("type", Json::makeStr("peaking"));
+      bj.set("type", Json::makeStr(b == 5 ? "tilt" : (b == 6 ? "bandpass" : "peaking")));
       bj.set("freq", Json::makeNum(freqs[b] * (1.0 + 0.01 * i)));
       bj.set("gain", Json::makeNum(b % 2 == 0 ? 2.0 : -1.5));
       bj.set("q", Json::makeNum(1.2));
@@ -197,6 +197,22 @@ static void testLiveEngine() {
   CHECK(Json::parse(e.healthJson(), health, err));
   CHECK(health.numOr("cmdDrops", 1.0) == 0.0);
   CHECK(health.numOr("rtViolations", 1.0) == 0.0);
+  // Channel removal (protocol v1): applyChannel with a null payload removes
+  // the channel; a snapshot after reflects one fewer channel, and the
+  // remaining channel keeps processing.
+  {
+    Json cfgSnapshot;
+    CHECK(Json::parse(e.snapshotJson(), cfgSnapshot, err));
+    const size_t before = cfgSnapshot.get("channels") ? cfgSnapshot.get("channels")->size() : 0;
+    CHECK(before >= 1);
+    CHECK(e.applyChannel("ch1", Json::null(), err));
+    Json after;
+    CHECK(Json::parse(e.snapshotJson(), after, err));
+    const size_t afterN = after.get("channels") ? after.get("channels")->size() : 0;
+    CHECK(afterN == before - 1);
+    CHECK(!e.removeChannel("ch1", err));  // already removed: explicit failure
+    CHECK(!e.removeChannel("nonexistent", err));
+  }
   e.stop();
   CHECK(!e.isRunning());
 }

@@ -94,7 +94,16 @@ export function defaultPatchModule(kind: PatchModuleKind, eqId: string | null = 
 
 export interface PeqBandState {
   on: boolean;
-  type: "peaking" | "lowshelf" | "highshelf" | "notch" | "lowpass" | "highpass";
+  type:
+    | "peaking"
+    | "lowshelf"
+    | "highshelf"
+    | "notch"
+    | "lowpass"
+    | "highpass"
+    | "bandpass"
+    | "allpass"
+    | "tilt";
   freq: number;
   gain: number;
   q: number;
