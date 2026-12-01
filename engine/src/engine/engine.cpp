@@ -58,6 +58,28 @@ uint64_t Engine::retireDeadline() const {
   return nowNanos() + std::max<uint64_t>(3 * periodNs_, kMinGraceNs);
 }
 
+void Engine::retireNode(std::function<void()> fn) {
+  if (!running_.load(std::memory_order_acquire)) {
+    reclaimer_.retire(0, 0, 0, 0, std::move(fn));
+    return;
+  }
+  const uint64_t needA = audioEpoch_.load(std::memory_order_seq_cst) + 2;
+  const uint64_t needB = bgEpoch_.load(std::memory_order_seq_cst) + 2;
+  const uint64_t needS = supEpoch_.load(std::memory_order_seq_cst) + 2;
+  reclaimer_.retire(retireDeadline(), needA, needB, needS, std::move(fn));
+}
+
+void Engine::tickReclaimer() {
+  if (!running_.load(std::memory_order_acquire)) {
+    reclaimer_.flushAll();
+    return;
+  }
+  const uint64_t curA = audioEpoch_.load(std::memory_order_acquire);
+  const uint64_t curB = bgEpoch_.load(std::memory_order_acquire);
+  const uint64_t curS = supEpoch_.load(std::memory_order_acquire);
+  reclaimer_.tick(nowNanos(), curA, curB, curS);
+}
+
 bool Engine::start(const std::string& deviceId, uint32_t sampleRate, uint32_t bufferFrames,
                    std::string& err) {
   std::lock_guard<std::mutex> lifeLock(lifecycleMutex_);
@@ -155,7 +177,7 @@ bool Engine::start(const std::string& deviceId, uint32_t sampleRate, uint32_t bu
   syncGeqCurves();
   rebuildAll();
   applyAllInitialParams();
-  reclaimer_.tick(nowNanos());
+  tickReclaimer();
 
   roomLoud_.prepare(deviceInfo_.sampleRate, 2);
   streamLoud_.prepare(deviceInfo_.sampleRate, 2);
@@ -184,7 +206,8 @@ bool Engine::start(const std::string& deviceId, uint32_t sampleRate, uint32_t bu
       std::this_thread::sleep_for(std::chrono::milliseconds(30));
       const uint64_t now = nowNanos();
       analysis_.tick(now);
-      reclaimer_.tick(now);
+      bgEpoch_.fetch_add(1, std::memory_order_release);
+      tickReclaimer();
       drainGraveyard();
       // Surface mid-stream device failures (pulled endpoint, invalidated
       // exclusive session) into the event log exactly once.
@@ -207,6 +230,7 @@ bool Engine::start(const std::string& deviceId, uint32_t sampleRate, uint32_t bu
       const double dt = 0.04;
       (void)now;
       intelTick(dt, nowNanos());
+      supEpoch_.fetch_add(1, std::memory_order_release);
       (void)start;
     }
   });
@@ -239,7 +263,7 @@ void Engine::stopInternal() {
     Cmd c;
     while (cmds_.pop(c)) disposeCmdPayload(c);
     drainGraveyard();
-    reclaimer_.tick(UINT64_MAX);
+    reclaimer_.flushAll();
   }
   if (device_) {
     device_.reset();
@@ -344,6 +368,7 @@ void Engine::audioCallback(const float* const* in, float** out, uint32_t frames)
   sumDurNs_.fetch_add(dur, std::memory_order_relaxed);
   if (dur > maxDurNs_.load(std::memory_order_relaxed)) maxDurNs_.store(dur, std::memory_order_relaxed);
   cbCount_.fetch_add(1, std::memory_order_relaxed);
+  audioEpoch_.fetch_add(1, std::memory_order_release);
 }
 
 void Engine::drainCmds() {
@@ -384,9 +409,8 @@ void Engine::syncGeqCurves() {
   // Reconcile graph_.curves with cfg_.geqInstances: create missing holders,
   // refresh programmed curves on existing ones through the atomic snap swap,
   // and retire holders whose instance was removed. Live strips borrow holders
-  // as raw pointers, so removal is deferred through the Reclaimer (grace >= 3
-  // periods) while the rebuild that follows re-points every strip.
-  const uint64_t grace = retireDeadline();
+  // as raw pointers, so removal is deferred through the Reclaimer (epoch + grace)
+  // while the rebuild that follows re-points every strip.
   std::vector<std::string> keep;
   keep.reserve(cfg_.geqInstances.size());
   for (const auto& gi : cfg_.geqInstances) {
@@ -417,7 +441,7 @@ void Engine::syncGeqCurves() {
       alive.push_back(std::move(h));
     } else {
       GeqCurveHolder* raw = h.release();
-      reclaimer_.retire(grace, [raw] { delete raw; });
+      retireNode([raw] { delete raw; });
     }
   }
   graph_.curves = std::move(alive);
@@ -432,8 +456,8 @@ void Engine::publishCurve(const std::string& id, const std::array<double, kGeqBa
   snap->guardCuts = guard;
   snap->tau = tau;
   snap->bypass = h->bypass.load(std::memory_order_relaxed);
-  const GeqCurveSnap* old = h->snap.exchange(snap, std::memory_order_release);
-  if (old) reclaimer_.retire(retireDeadline(), [old] { delete old; });
+  const GeqCurveSnap* old = h->snap.exchange(snap, std::memory_order_seq_cst);
+  if (old) retireNode([old] { delete old; });
 }
 
 void Engine::publishMasterGuardCurve(double tau) {
@@ -468,9 +492,8 @@ void Engine::rebuildAll() {
 void Engine::rebuildBuses() {
   // Retire all.
   for (uint32_t i = 0; i < kMaxBuses; ++i) {
-    BusRt* b = graph_.buses[i].load(std::memory_order_relaxed);
-    graph_.buses[i].store(nullptr, std::memory_order_relaxed);
-    if (b) reclaimer_.retire(retireDeadline(), [b] { delete b; });
+    BusRt* b = graph_.buses[i].exchange(nullptr, std::memory_order_seq_cst);
+    if (b) retireNode([b] { delete b; });
   }
   for (uint32_t i = 0; i < cfg_.buses.size() && i < kMaxBuses; ++i) {
     const BusParams& bp = cfg_.buses[i];
@@ -483,9 +506,8 @@ void Engine::rebuildBuses() {
 
 void Engine::rebuildChannels() {
   for (uint32_t i = 0; i < kMaxChannels; ++i) {
-    ChannelRt* c = graph_.channels[i].load(std::memory_order_relaxed);
-    graph_.channels[i].store(nullptr, std::memory_order_relaxed);
-    if (c) reclaimer_.retire(retireDeadline(), [c] { delete c; });
+    ChannelRt* c = graph_.channels[i].exchange(nullptr, std::memory_order_seq_cst);
+    if (c) retireNode([c] { delete c; });
   }
   BuildEnv env{graph_.sampleRate, &test_, &graph_, &reclaimer_, &cfg_.buses};
   for (uint32_t i = 0; i < cfg_.channels.size() && i < kMaxChannels; ++i) {
@@ -528,8 +550,8 @@ void Engine::rebuildChannels() {
 }
 
 void Engine::rebuildMaster() {
-  MasterRt* old = graph_.master.exchange(nullptr, std::memory_order_relaxed);
-  if (old) reclaimer_.retire(retireDeadline(), [old] { delete old; });
+  MasterRt* old = graph_.master.exchange(nullptr, std::memory_order_seq_cst);
+  if (old) retireNode([old] { delete old; });
   GeqCurveHolder* curve = cfg_.master.masterGeqId.empty() ? nullptr
                                                           : curveById(cfg_.master.masterGeqId);
   MasterRt* m = buildMaster(cfg_.master, {graph_.sampleRate, &test_, &graph_, &reclaimer_, &cfg_.buses},
@@ -553,8 +575,8 @@ void Engine::rebuildMaster() {
 }
 
 void Engine::rebuildCrossover() {
-  CrossoverRt* old = graph_.crossover.exchange(nullptr, std::memory_order_relaxed);
-  if (old) reclaimer_.retire(retireDeadline(), [old] { delete old; });
+  CrossoverRt* old = graph_.crossover.exchange(nullptr, std::memory_order_seq_cst);
+  if (old) retireNode([old] { delete old; });
   CrossoverRt* x = buildCrossover(cfg_.crossover,
                                   {graph_.sampleRate, &test_, &graph_, &reclaimer_, &cfg_.buses});
   if (!cfg_.crossover.inputEqId.empty()) {
@@ -566,9 +588,8 @@ void Engine::rebuildCrossover() {
 
 void Engine::rebuildOutputs() {
   for (uint32_t i = 0; i < kMaxOutputs; ++i) {
-    OutputRt* o = graph_.outputs[i].load(std::memory_order_relaxed);
-    graph_.outputs[i].store(nullptr, std::memory_order_relaxed);
-    if (o) reclaimer_.retire(retireDeadline(), [o] { delete o; });
+    OutputRt* o = graph_.outputs[i].exchange(nullptr, std::memory_order_seq_cst);
+    if (o) retireNode([o] { delete o; });
   }
   BuildEnv env{graph_.sampleRate, &test_, &graph_, &reclaimer_, &cfg_.buses};
   uint32_t nextHw = 2;  // 0/1 = monitor pair
@@ -595,8 +616,8 @@ void Engine::rebuildOutputs() {
 }
 
 void Engine::rebuildBroadcast() {
-  BroadcastRt* old = graph_.broadcast.exchange(nullptr, std::memory_order_relaxed);
-  if (old) reclaimer_.retire(retireDeadline(), [old] { delete old; });
+  BroadcastRt* old = graph_.broadcast.exchange(nullptr, std::memory_order_seq_cst);
+  if (old) retireNode([old] { delete old; });
   BroadcastRt* b = buildBroadcast(cfg_.broadcastDsp,
                                   {graph_.sampleRate, &test_, &graph_, &reclaimer_, &cfg_.buses});
   b->lowCutF.init(cfg_.broadcastDsp.lowCutHz);
@@ -823,7 +844,7 @@ bool Engine::applyConfig(const Json& j, std::string& err) {
   syncGeqCurves();
   rebuildAll();
   applyAllInitialParams();
-  reclaimer_.tick(nowNanos());
+  tickReclaimer();
   return true;
 }
 
@@ -840,7 +861,7 @@ bool Engine::applyConfigStruct(const ConsoleConfig& cfg, std::string& err) {
   syncGeqCurves();
   rebuildAll();
   applyAllInitialParams();
-  reclaimer_.tick(nowNanos());
+  tickReclaimer();
   return true;
 }
 
@@ -869,7 +890,7 @@ bool Engine::applyChannelStruct(const std::string& id, const ChannelParams& pIn,
   } else {
     applyChannelParams(pIn, static_cast<uint32_t>(slot));
   }
-  reclaimer_.tick(nowNanos());
+  tickReclaimer();
   return true;
 }
 
@@ -899,7 +920,7 @@ bool Engine::applyBusStruct(const std::string& id, const BusParams& bIn, std::st
     enqueueCmd({Cmd::K::BusFader, static_cast<uint32_t>(slot), 0,
                 b.mute ? 0.0 : dbToGain(b.fader), 0, 0, nullptr});
   }
-  reclaimer_.tick(nowNanos());
+  tickReclaimer();
   return true;
 }
 
@@ -923,7 +944,7 @@ bool Engine::applyMasterStruct(const MasterParams& mIn, std::string& err) {
               cfg_.master.limiterOn ? 0.0 : 1.0, 0, pod});
   enqueueCmd({Cmd::K::MstOut, 0, 0, dbToGain(cfg_.master.outGain), 0, 0, nullptr});
   setMonitorSourceInternal(cfg_.master.monitorSource);
-  reclaimer_.tick(nowNanos());
+  tickReclaimer();
   return true;
 }
 
@@ -950,7 +971,7 @@ bool Engine::applyGeqStruct(const std::string& id, const GeqCfg& gIn, std::strin
     }
     publishCurve(g.id, g.bands, guard, 0.015, false);
   }
-  reclaimer_.tick(nowNanos());
+  tickReclaimer();
   return true;
 }
 
@@ -990,7 +1011,7 @@ bool Engine::applyChannel(const std::string& id, const Json& j, std::string& err
   } else {
     applyChannelParams(p, static_cast<uint32_t>(slot));
   }
-  reclaimer_.tick(nowNanos());
+  tickReclaimer();
   return true;
 }
 
@@ -1014,7 +1035,7 @@ bool Engine::removeChannelLocked(const std::string& id, std::string& err) {
     std::lock_guard<std::mutex> il(intelMutex_);
     levelers_.assign(kMaxChannels, LevelerState{});
   }
-  reclaimer_.tick(nowNanos());
+  tickReclaimer();
   log("info", "channel removed: " + id);
   return true;
 }
@@ -1061,7 +1082,7 @@ bool Engine::loadFile(const std::string& chId, const std::string& path, std::str
   for (uint32_t i = 0; i < cfg_.channels.size() && i < kMaxChannels; ++i) {
     applyChannelParams(cfg_.channels[i], i);
   }
-  reclaimer_.tick(nowNanos());
+  tickReclaimer();
   return true;
 }
 

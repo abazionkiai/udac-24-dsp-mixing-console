@@ -232,6 +232,8 @@ class Engine {
   void drainCmds();
   void stopInternal();
   uint64_t retireDeadline() const;
+  void retireNode(std::function<void()> fn);
+  void tickReclaimer();
   std::string activeDeviceId_;
   std::mutex lifecycleMutex_;  // outer lock for start/stop thread teardown
   std::mutex apiMutex_;        // global lock order: lifecycleMutex_ -> apiMutex_ -> intelMutex_
@@ -263,8 +265,9 @@ class Engine {
   std::atomic<bool> threadsRun_{false};
   std::string lastDeviceError_;  // analysis-thread only (dedup for event log)
 
-  // Telemetry (audio thread writes, control reads).
+  // Telemetry & RCU quiescent-state epochs (reader threads release, reclaimer acquires).
   std::atomic<uint64_t> cbCount_{0}, cbXruns_{0}, cbTotal_{0};
+  std::atomic<uint64_t> audioEpoch_{0}, bgEpoch_{0}, supEpoch_{0};
   std::atomic<uint64_t> lastDurNs_{0}, maxDurNs_{0}, sumDurNs_{0};
   std::atomic<uint64_t> cmdDrops_{0};
   std::atomic<uint64_t> lastArrivalNs_{0};
