@@ -66,6 +66,8 @@ __pycache__/
 desktop/release/
 engine/build/
 engine/dist/
+native-ui/build/
+native-ui/release/
 dist/
 mini-services/engined/state.json
 /recordings/

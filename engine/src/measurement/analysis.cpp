@@ -26,6 +26,9 @@ void AnalysisEngine::reset() {
   post_.reset();
   pre_.reset();
   fb_.assign(kGeqBands, FeedbackBand{});
+  postSilentTicks_ = 100;
+  preSilentTicks_ = 100;
+  spectrumSilentPublished_ = false;
 }
 
 void AnalysisEngine::tick(uint64_t nowNs) {
@@ -84,13 +87,39 @@ void AnalysisEngine::tick(uint64_t nowNs) {
     analysePcmBlock(tmp_.data(), 1024, lv);
     mf.masterLR[1][0] = lv.peak; mf.masterLR[1][1] = lv.rms;
     mf.masterGr = m->limiter.reductionDb();
-    // Spectrums (AnalyserNode emulation).
+    // Spectrums (AnalyserNode emulation): skip full 8192/4096-pt FFTs once
+    // master audio is digitally silent and smoothing decay has reached floor.
     m->master.copyLastN(tmp_.data(), 8192);
-    post_.push(tmp_.data(), 8192);
-    post_.compute();
+    float postMax = 0.0f;
+    for (size_t i = 0; i < 8192; ++i) {
+      const float a = std::fabs(tmp_[i]);
+      if (a > postMax) postMax = a;
+    }
+    if (postMax > 1e-7f) {
+      postSilentTicks_ = 0;
+      post_.push(tmp_.data(), 8192);
+      post_.compute();
+    } else if (postSilentTicks_ < 20) {
+      ++postSilentTicks_;
+      post_.push(tmp_.data(), 8192);
+      post_.compute();
+    }
+
     m->preEq.copyLastN(tmp2_.data(), 4096);
-    pre_.push(tmp2_.data(), 4096);
-    pre_.compute();
+    float preMax = 0.0f;
+    for (size_t i = 0; i < 4096; ++i) {
+      const float a = std::fabs(tmp2_[i]);
+      if (a > preMax) preMax = a;
+    }
+    if (preMax > 1e-7f) {
+      preSilentTicks_ = 0;
+      pre_.push(tmp2_.data(), 4096);
+      pre_.compute();
+    } else if (preSilentTicks_ < 20) {
+      ++preSilentTicks_;
+      pre_.push(tmp2_.data(), 4096);
+      pre_.compute();
+    }
   }
 
   // ---- Crossover / sub ----
@@ -144,8 +173,9 @@ void AnalysisEngine::tick(uint64_t nowNs) {
 
   meterPub_.publish(mf);
 
-  // ---- Spectrum publication ----
-  {
+  // ---- Spectrum publication (skip redundant 6 KB atomic seqlock copies when silent) ----
+  const bool specIdle = (postSilentTicks_ >= 20 && preSilentTicks_ >= 20);
+  if (!specIdle || !spectrumSilentPublished_) {
     SpectrumPod sp;
     sp.postBins = post_.binCount();
     sp.preBins = pre_.binCount();
@@ -158,6 +188,7 @@ void AnalysisEngine::tick(uint64_t nowNs) {
     const size_t nq = std::min<size_t>(sp.preBins, sizeof(sp.pre));
     std::memcpy(sp.pre, tmpBytesPre_.data(), nq);
     spectrumPub_.publish(sp);
+    spectrumSilentPublished_ = specIdle;
   }
 
   // ---- Guard band energy + feedback risk ----
@@ -201,6 +232,15 @@ void AnalysisEngine::tick(uint64_t nowNs) {
 void AnalysisEngine::computeBandEnergy(const TapRing& ring, GuardPod& out) {
   // Spec port: 8192-sample guard window, geometric band edges, power sum.
   ring.copyLastN(tmp_.data(), 8192);
+  float maxA = 0.0f;
+  for (size_t i = 0; i < 8192; ++i) {
+    const float a = std::fabs(tmp_[i]);
+    if (a > maxA) maxA = a;
+  }
+  if (maxA <= 1e-7f) {
+    for (size_t i = 0; i < kGeqBands; ++i) out.bandEnergyDb[i] = -120.0;
+    return;
+  }
   Fft::magnitudeSpectrum(tmp_.data(), 8192, fftMag_);
   const double binHz = sr_ / 8192.0;
   const size_t binCount = 4096;
@@ -214,8 +254,7 @@ void AnalysisEngine::computeBandEnergy(const TapRing& ring, GuardPod& out) {
     double energy = 0.0;
     for (size_t k = k0; k <= k1 && k < fftMag_.size(); ++k) {
       const double a = fftMag_[k] * scale;
-      const double db = clampv(20.0 * std::log10(std::max(a, 1e-30)), -160.0, 0.0);
-      energy += std::pow(10.0, db / 10.0);
+      energy += clampv(a * a, 1e-16, 1.0);
     }
     out.bandEnergyDb[i] = energy > 0.0 ? clampv(10.0 * std::log10(energy), -120.0, 12.0) : -120.0;
   }

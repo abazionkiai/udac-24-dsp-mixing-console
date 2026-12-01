@@ -39,6 +39,73 @@ struct IntelSuggestion {
   uint64_t ts = 0;
 };
 
+struct EngineStatsSnap {
+  uint32_t sampleRate = 0;
+  double baseLatencyMs = 0.0;
+  double outputLatencyMs = 0.0;
+  std::string state;
+  uint32_t nodeCount = 0;
+  uint64_t xruns = 0;
+  uint64_t callbackTotal = 0;
+  double stabilityPct = -1.0;
+};
+
+struct EngineHealthSnap {
+  bool running = false;
+  std::string device;
+  uint64_t cbCount = 0;
+  double cbLastMs = 0.0;
+  double cbAvgMs = 0.0;
+  double cbMaxMs = 0.0;
+  double cbDeadlineMs = 0.0;
+  double pctOfDeadlineMax = 0.0;
+  uint64_t xruns = 0;
+  uint64_t cmdDrops = 0;
+  uint64_t recorderDrops = 0;
+  uint64_t rtViolations = 0;
+  uint64_t scrubbedSamples = 0;
+  double roomIntegratedLufs = -120.0;
+  double streamIntegratedLufs = -120.0;
+  double feedbackPeakHz = 0.0;
+  double feedbackPeakRisk = 0.0;
+};
+
+struct ChannelIntelSnap {
+  std::string id;
+  std::string name;
+  std::string phase;
+  bool engaged = false;
+  bool clip = false;
+  double gainDb = 0.0;
+  double suggestedDb = 0.0;
+  double rmsDb = -120.0;
+  double peakDb = -120.0;
+};
+
+struct IntelStatusSnap {
+  bool running = false;
+  double lastEventTs = 0.0;
+  IntelligenceCfg cfg;
+  std::vector<ChannelIntelSnap> channels;
+  double masterSlowDb = -120.0;
+  double masterFastPeakDb = -120.0;
+  double masterLimiterGrDb = 0.0;
+  double masterAgcDb = 0.0;
+  std::string masterAgcPhase;
+  double driveSlowDb = -120.0;
+  double driveQuasiPeakDb = -120.0;
+  bool stress = false;
+  bool stressActive = false;
+  bool clip = false;
+  uint32_t clipEvents10s = 0;
+  double guardTrimDb = 0.0;
+  double suggestedMasterDb = 0.0;
+  std::array<double, kGeqBands> bandEnergyDb{};
+  std::array<double, kGeqBands> guardCuts{};
+  std::array<uint32_t, kGeqBands> strikes{};
+  std::vector<IntelSuggestion> suggestions;
+};
+
 class Engine {
  public:
   Engine();
@@ -52,9 +119,16 @@ class Engine {
   void stop();
   bool isRunning() const { return running_.load(std::memory_order_relaxed); }
 
-  // ---- Control (all from the daemon/FFI thread; serialized by apiMutex) ----
+  // ---- Control (all from the daemon/FFI/native-UI thread; serialized by apiMutex) ----
   bool applyConfig(const Json& j, std::string& err);
   bool applyChannel(const std::string& id, const Json& j, std::string& err);
+  // Zero-JSON typed C++ control API for in-process native UI.
+  bool applyConfigStruct(const ConsoleConfig& cfg, std::string& err);
+  bool applyChannelStruct(const std::string& id, const ChannelParams& p, std::string& err);
+  bool applyBusStruct(const std::string& id, const BusParams& b, std::string& err);
+  bool applyMasterStruct(const MasterParams& m, std::string& err);
+  bool applyGeqStruct(const std::string& id, const GeqCfg& g, std::string& err);
+  ConsoleConfig readConfigSnapshot();
   // Channel removal (protocol v1 applyChannel with a null payload).
   bool removeChannel(const std::string& id, std::string& err);
   std::string snapshotJson();
@@ -76,7 +150,16 @@ class Engine {
 
   // ---- Reads ----
   bool readMeters(MeterFrame& out) { return analysis_.meterPub().load(out); }
+  bool readSpectrumPod(SpectrumPod& out) const { return analysis_.loadSpectrum(out); }
+  bool readGuardPod(GuardPod& out) const { return analysis_.loadGuard(out); }
   bool readSpectrum(int target, std::vector<uint8_t>& bytes, double& binHz);
+  EngineStatsSnap readStats();
+  EngineHealthSnap readHealth();
+  IntelStatusSnap readIntelStatus();
+  std::vector<EngineEvent> readEvents(uint32_t limit = 50);
+  std::string activeDeviceId();
+  bool monitorMuted();
+  double monitorLevelDb();
   std::string statsJson();
   std::string healthJson();
   std::string intelStatusJson();

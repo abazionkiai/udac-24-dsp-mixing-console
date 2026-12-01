@@ -138,17 +138,24 @@ struct GeqInsert {
   // (Legacy summed wet+dry on bypass, doubling the level; the native engine
   // implements the intended hard bypass crossfade - documented fix #3.)
   inline void process(float& l, float& r) {
+    const float bp = static_cast<float>(bypassGain.next());
+    const uint32_t mask = activeMask_;
+    if (mask == 0 || bp >= 0.99999f) return;
     const float inL = l, inR = r;
     float wl = l, wr = r;
-    for (int i = 0; i < static_cast<int>(kGeqBands); ++i) {
+    for (uint32_t m = mask; m != 0; m &= (m - 1)) {
+      // Clear lowest set bit; only evaluate active/settling bands (0..30).
+      uint32_t i = 0;
+      uint32_t bit = m & (~m + 1u);
+      while ((bit >>= 1) != 0) ++i;
       wl = runBiquad(bandCoeffs_[i], stateL_[i], wl);
       wr = runBiquad(bandCoeffs_[i], stateR_[i], wr);
     }
-    const float bp = static_cast<float>(bypassGain.next());
     l = wl * (1.0f - bp) + inL * bp;
     r = wr * (1.0f - bp) + inR * bp;
   }
   // Coefficients are recomputed per quantum from the smoothed gain values.
+  uint32_t activeMask_ = 0;
   std::array<BiquadCoeffs, kGeqBands> bandCoeffs_{};
   std::array<std::pair<double, double>, kGeqBands> stateL_{}, stateR_{};  // TDF2 s1,s2
   static inline float runBiquad(const BiquadCoeffs& c, std::pair<double, double>& s, float xf) {
@@ -220,6 +227,8 @@ struct ChannelRt {
   std::array<Smoother, kMaxPeqBands> peqF, peqQ, peqG;
   std::array<uint32_t, kMaxPeqBands> peqCode{};
   std::array<bool, kMaxPeqBands> peqDirty{true, true, true, true, true, true, true, true};
+  uint32_t peqActiveMask = 0;
+  uint32_t silentQuanta = 0;
   bool filtersInit = false;
 
   DynamicsCompressor comp;
@@ -269,6 +278,7 @@ struct MasterRt {
   std::atomic<double> guardTrimTargetDb{0.0};
   std::atomic<double> guardTrimTau{0.06};
   TapRing preEq, guard, master, masterL, masterR;
+  uint32_t silentQuanta = 0;
 };
 
 struct BandRt {
@@ -322,6 +332,8 @@ struct BroadcastRt {
   TapRing streamWin;
   std::atomic<double> grDb{0.0};
   bool built = false;
+  bool filtersInit = false;
+  uint32_t silentQuanta = 0;
 };
 
 // ---- Graph --------------------------------------------------------------------

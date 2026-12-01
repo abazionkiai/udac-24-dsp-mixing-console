@@ -64,6 +64,9 @@ class AnalysisEngine {
   std::vector<double> fftMag_;
   std::vector<FeedbackBand> fb_;
   double lastTickS_ = 0.0;
+  uint32_t postSilentTicks_ = 100;
+  uint32_t preSilentTicks_ = 100;
+  bool spectrumSilentPublished_ = false;
 
   void computeBandEnergy(const TapRing& ring, GuardPod& out);
 };

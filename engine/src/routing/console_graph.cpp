@@ -33,13 +33,21 @@ void GeqInsert::stepQuantum(double sr, const GeqCurveHolder* curve) {
     for (auto& g : gains) g.setTau(sr, s->tau);
     lastTau = s->tau;
   }
+  uint32_t mask = 0;
   for (int i = 0; i < static_cast<int>(kGeqBands); ++i) {
     const double composed = clampv(s->programmed[i] + s->guardCuts[i], -45.0, 15.0);
     gains[i].setTarget(composed);
     if (gains[i].stepN(kQuantum)) {
       bandCoeffs_[i] = designBiquad(FilterType::Peaking, kGeqBandFreqs[i], kGeqQ, gains[i].current(), sr);
     }
+    const bool nonFlat = std::fabs(gains[i].current()) > 1e-6 || std::fabs(gains[i].target()) > 1e-6;
+    const bool hasTail = std::fabs(stateL_[i].first) > 1e-12 || std::fabs(stateL_[i].second) > 1e-12 ||
+                         std::fabs(stateR_[i].first) > 1e-12 || std::fabs(stateR_[i].second) > 1e-12;
+    if (nonFlat || hasTail) {
+      mask |= (1u << static_cast<uint32_t>(i));
+    }
   }
+  activeMask_ = mask;
   bypassGain.setTarget(curve->bypass.load(std::memory_order_acquire) ? 1.0 : 0.0);
   bypassGain.stepN(kQuantum);
 }
@@ -229,7 +237,7 @@ MasterRt* buildMaster(const MasterParams& p, const BuildEnv& env, const GeqCurve
   m->monitor.kind = SourceRef::Kind::Main;
   m->preEq.init(4096);
   m->guard.init(8192);
-  m->master.init(2048);
+  m->master.init(8192);
   m->masterL.init(1024);
   m->masterR.init(1024);
   m->geq.prepare(sr, curve);
@@ -487,6 +495,43 @@ inline void processChannel(ChannelRt& ch, ConsoleGraph& g, RenderCtx& ctx, uint3
     }
   }
 
+  // Lossless silence fast-path: if input is digitally silent long enough for
+  // filters/delays/compressors to settle completely, step smoothers in O(1)
+  // and skip per-sample biquads & waveshapers (zero sonic difference).
+  bool inputSilent = true;
+  for (uint32_t i = 0; i < n; ++i) {
+    if (std::fabs(srcL[i]) > 1e-8f || (nch == 2 && std::fabs(srcR[i]) > 1e-8f)) {
+      inputSilent = false;
+      break;
+    }
+  }
+  if (inputSilent) {
+    if (ch.silentQuanta < 1000000u) ++ch.silentQuanta;
+  } else {
+    ch.silentQuanta = 0;
+  }
+  const uint32_t settleQuanta = (ch.delay.target() > 1e-5 || ch.delay.current() > 1e-5) ? 256u : 32u;
+  if (inputSilent && ch.filtersInit && ch.silentQuanta >= settleQuanta &&
+      ch.comp.reductionDb() == 0.0 && ch.clip.reductionDb() == 0.0) {
+    ch.instMakeup.stepN(n); ch.thruGain.stepN(n); ch.diPadGain.stepN(n);
+    ch.diSatWet.stepN(n); ch.diSatDry.stepN(n); ch.srcGain.stepN(n);
+    ch.trimGain.stepN(n); ch.satWet.stepN(n); ch.satDry.stepN(n);
+    ch.polGain.stepN(n); ch.clipWet.stepN(n); ch.clipDry.stepN(n);
+    ch.agcGain.stepN(n); ch.compWet.stepN(n); ch.compDry.stepN(n);
+    ch.compMakeup.stepN(n); ch.fader.stepN(n); ch.mainGain.stepN(n);
+    for (auto& s : ch.sends) s.gain.stepN(n);
+    std::memset(ctx.thru[ch.slot], 0, n * sizeof(float));
+    std::memset(ctx.pfl[ch.slot][0], 0, n * sizeof(float));
+    std::memset(ctx.pfl[ch.slot][1], 0, n * sizeof(float));
+    if (ch.silentQuanta <= settleQuanta + 20u) {
+      std::memset(ctx.tmpA, 0, n * sizeof(float));
+      ch.winIn.push(ctx.tmpA, n);
+      ch.winDrive.push(ctx.tmpA, n);
+      ch.winOut.push(ctx.tmpA, n);
+    }
+    return;
+  }
+
   // ---- Per-quantum coefficient refresh (block-rate, matching Web Audio's
   // render-quantum granularity; only redesign when parameters moved or on init).
   const bool initF = !ch.filtersInit;
@@ -513,6 +558,7 @@ inline void processChannel(ChannelRt& ch, ConsoleGraph& g, RenderCtx& ctx, uint3
   if (ch.lpfF.stepN(n) || initF) {
     ch.lpf.setCoeffs(designBiquad(FilterType::Lowpass, ch.lpfF.current(), 0.707, 0.0, sr));
   }
+  uint32_t peqMask = 0;
   for (uint32_t b = 0; b < kMaxPeqBands; ++b) {
     const bool moved = (ch.peqF[b].stepN(n) | ch.peqQ[b].stepN(n) | ch.peqG[b].stepN(n)) != 0;
     if (moved || ch.peqDirty[b] || initF) {
@@ -522,7 +568,12 @@ inline void processChannel(ChannelRt& ch, ConsoleGraph& g, RenderCtx& ctx, uint3
                                          ch.peqQ[b].current(), ch.peqG[b].current(), sr, cs);
       for (int s = 0; s < secs; ++s) ch.peq[b * 2 + s].setCoeffs(cs[s]);
     }
+    const bool gainless = ch.peqCode[b] >= 3 && ch.peqCode[b] <= 7;
+    if (gainless || std::fabs(ch.peqG[b].current()) > 1e-6 || std::fabs(ch.peqG[b].target()) > 1e-6) {
+      peqMask |= (1u << b);
+    }
   }
+  ch.peqActiveMask = peqMask;
   ch.agcGain.setTarget(dbToGain(ch.agcTargetDb.load(std::memory_order_relaxed)));
   ch.delay.stepQuantum();
   ch.geq.stepQuantum(sr, ch.geqCurve);
@@ -609,8 +660,9 @@ inline void processChannel(ChannelRt& ch, ConsoleGraph& g, RenderCtx& ctx, uint3
   if (ch.geqCurve) {
     for (uint32_t i = 0; i < n; ++i) ch.geq.process(outL[i], outR[i]);
   }
-  // ---- PEQ ----
+  // ---- PEQ (skip completely transparent bands) ----
   for (uint32_t b = 0; b < kMaxPeqBands; ++b) {
+    if ((ch.peqActiveMask & (1u << b)) == 0) continue;
     const int secs = peqSectionCount(ch.peqCode[b]);
     for (int s = 0; s < secs; ++s) {
       for (uint32_t i = 0; i < n; ++i) ch.peq[b * 2 + s].process(outL[i], outR[i]);
@@ -678,19 +730,23 @@ void processQuantum(ConsoleGraph& g, RenderCtx& ctx, uint32_t n) {
   const double sr = g.sampleRate;
   (void)sr;
 
-  // Clear accumulators + working outputs.
+  // Clear only active bus accumulators (avoids 65 KB/quantum cache thrash for empty slots).
   for (uint32_t s = 0; s < kMaxBuses; ++s) {
-    std::fill(ctx.busAcc[s][0], ctx.busAcc[s][0] + n, 0.0f);
-    std::fill(ctx.busAcc[s][1], ctx.busAcc[s][1] + n, 0.0f);
+    if (s == 0 || g.buses[s].load(std::memory_order_relaxed) != nullptr) {
+      std::memset(ctx.busAcc[s][0], 0, n * sizeof(float));
+      std::memset(ctx.busAcc[s][1], 0, n * sizeof(float));
+    }
   }
-  for (uint32_t b = 0; b < kMaxCrossoverWays; ++b) {
-    std::fill(ctx.bandOut[b][0], ctx.bandOut[b][0] + n, 0.0f);
-    std::fill(ctx.bandOut[b][1], ctx.bandOut[b][1] + n, 0.0f);
+  if (const CrossoverRt* xchk = g.crossover.load(std::memory_order_relaxed); xchk && (xchk->enabled || xchk->subEnabled)) {
+    for (uint32_t b = 0; b < kMaxCrossoverWays; ++b) {
+      std::memset(ctx.bandOut[b][0], 0, n * sizeof(float));
+      std::memset(ctx.bandOut[b][1], 0, n * sizeof(float));
+    }
+    std::memset(ctx.subOut[0], 0, n * sizeof(float));
+    std::memset(ctx.subOut[1], 0, n * sizeof(float));
   }
-  std::fill(ctx.subOut[0], ctx.subOut[0] + n, 0.0f);
-  std::fill(ctx.subOut[1], ctx.subOut[1] + n, 0.0f);
-  std::fill(ctx.streamOut[0], ctx.streamOut[0] + n, 0.0f);
-  std::fill(ctx.streamOut[1], ctx.streamOut[1] + n, 0.0f);
+  std::memset(ctx.streamOut[0], 0, n * sizeof(float));
+  std::memset(ctx.streamOut[1], 0, n * sizeof(float));
 
   // ---- Channels ----
   for (uint32_t s = 0; s < kMaxChannels; ++s) {
@@ -725,41 +781,69 @@ void processQuantum(ConsoleGraph& g, RenderCtx& ctx, uint32_t n) {
     m->guardTrim.setTarget(dbToGain(m->guardTrimTargetDb.load(std::memory_order_relaxed)));
     const std::vector<float>* ceilCurve = m->ceilingCurve.load(std::memory_order_acquire);
     m->monitorGain.setTarget(m->monitorMuted.load(std::memory_order_relaxed) ? 0.0 : m->monitorLevelTarget);
+
+    bool mainInSilent = true;
     for (uint32_t i = 0; i < n; ++i) {
-      float l = ctx.busOut[0][0][i], r = ctx.busOut[0][1][i];
-      ctx.tmpA[i] = (l + r) * 0.5f;  // pre master-GEQ tap
-      if (m->geqCurve) m->geq.process(l, r);
-      ctx.chScratch[7][i] = (l + r) * 0.5f;  // post-GEQ (guard) tap
-      const float agc = static_cast<float>(m->masterAgc.next());
-      const float gt = static_cast<float>(m->guardTrim.next());
-      l *= agc * gt;
-      r *= agc * gt;
-      const float lw = static_cast<float>(m->limWet.next());
-      const float ld = static_cast<float>(m->limDry.next());
-      ctx.chScratch[2][i] = l * lw;
-      ctx.chScratch[3][i] = r * lw;
-      ctx.chScratch[4][i] = l * ld;
-      ctx.chScratch[5][i] = r * ld;
+      if (std::fabs(ctx.busOut[0][0][i]) > 1e-8f || std::fabs(ctx.busOut[0][1][i]) > 1e-8f) {
+        mainInSilent = false;
+        break;
+      }
     }
-    m->preEq.push(ctx.tmpA, n);
-    m->guard.push(ctx.chScratch[7], n);
-    {
-      float* legs[2] = {ctx.chScratch[2], ctx.chScratch[3]};
-      m->limiter.process(legs, 2, n);  // documented fix #1: true bypass crossfade
+    if (mainInSilent) {
+      if (m->silentQuanta < 1000000u) ++m->silentQuanta;
+    } else {
+      m->silentQuanta = 0;
     }
-    for (uint32_t i = 0; i < n; ++i) {
-      float l = ctx.chScratch[2][i] + ctx.chScratch[4][i];
-      float r = ctx.chScratch[3][i] + ctx.chScratch[5][i];
-      l = m->ceiling[0].process(l, ceilCurve);
-      r = m->ceiling[1].process(r, ceilCurve);
-      const float og = static_cast<float>(m->outGain.next());
-      ctx.mainOut[0][i] = l * og;
-      ctx.mainOut[1][i] = r * og;
-      ctx.tmpA[i] = (l + r) * 0.5f;
+    if (mainInSilent && m->silentQuanta >= 32u && m->limiter.reductionDb() == 0.0) {
+      m->masterAgc.stepN(n); m->guardTrim.stepN(n);
+      m->limWet.stepN(n); m->limDry.stepN(n); m->outGain.stepN(n);
+      std::memset(ctx.mainOut[0], 0, n * sizeof(float));
+      std::memset(ctx.mainOut[1], 0, n * sizeof(float));
+      if (m->silentQuanta <= 104u) {
+        std::memset(ctx.tmpA, 0, n * sizeof(float));
+        m->preEq.push(ctx.tmpA, n);
+        m->guard.push(ctx.tmpA, n);
+        m->master.push(ctx.tmpA, n);
+        m->masterL.push(ctx.tmpA, n);
+        m->masterR.push(ctx.tmpA, n);
+      }
+    } else {
+      for (uint32_t i = 0; i < n; ++i) {
+        float l = ctx.busOut[0][0][i], r = ctx.busOut[0][1][i];
+        ctx.tmpA[i] = (l + r) * 0.5f;  // pre master-GEQ tap
+        if (m->geqCurve) m->geq.process(l, r);
+        ctx.chScratch[7][i] = (l + r) * 0.5f;  // post-GEQ (guard) tap
+        const float agc = static_cast<float>(m->masterAgc.next());
+        const float gt = static_cast<float>(m->guardTrim.next());
+        l *= agc * gt;
+        r *= agc * gt;
+        const float lw = static_cast<float>(m->limWet.next());
+        const float ld = static_cast<float>(m->limDry.next());
+        ctx.chScratch[2][i] = l * lw;
+        ctx.chScratch[3][i] = r * lw;
+        ctx.chScratch[4][i] = l * ld;
+        ctx.chScratch[5][i] = r * ld;
+      }
+      m->preEq.push(ctx.tmpA, n);
+      m->guard.push(ctx.chScratch[7], n);
+      {
+        float* legs[2] = {ctx.chScratch[2], ctx.chScratch[3]};
+        m->limiter.process(legs, 2, n);  // documented fix #1: true bypass crossfade
+      }
+      for (uint32_t i = 0; i < n; ++i) {
+        float l = ctx.chScratch[2][i] + ctx.chScratch[4][i];
+        float r = ctx.chScratch[3][i] + ctx.chScratch[5][i];
+        l = m->ceiling[0].process(l, ceilCurve);
+        r = m->ceiling[1].process(r, ceilCurve);
+        const float og = static_cast<float>(m->outGain.next());
+        ctx.mainOut[0][i] = l * og;
+        ctx.mainOut[1][i] = r * og;
+        ctx.tmpA[i] = (l + r) * 0.5f;
+      }
+      m->master.push(ctx.tmpA, n);
+      m->masterL.push(ctx.mainOut[0], n);
+      m->masterR.push(ctx.mainOut[1], n);
     }
-    m->master.push(ctx.tmpA, n);
-    m->masterL.push(ctx.mainOut[0], n);
-    m->masterR.push(ctx.mainOut[1], n);
   }
 
   // ---- Crossover ----
@@ -904,39 +988,69 @@ void processQuantum(ConsoleGraph& g, RenderCtx& ctx, uint32_t n) {
   // ---- Broadcast leg ----
   BroadcastRt* b = g.broadcast.load(std::memory_order_acquire);
   if (b && b->built) {
-    b->lowCutF.stepN(n);
-    b->presenceG.stepN(n);
-    b->lowCut.setCoeffs(designBiquad(FilterType::Highpass, b->lowCutF.current(), 0.707, 0.0, sr));
-    b->presence.setCoeffs(
-        designBiquad(FilterType::Peaking, 2800.0, 0.9, b->presenceG.current(), sr));
+    const bool lcMoved = b->lowCutF.stepN(n);
+    const bool prMoved = b->presenceG.stepN(n);
+    if (lcMoved || !b->filtersInit) {
+      b->lowCut.setCoeffs(designBiquad(FilterType::Highpass, b->lowCutF.current(), 0.707, 0.0, sr));
+    }
+    if (prMoved || !b->filtersInit) {
+      b->presence.setCoeffs(
+          designBiquad(FilterType::Peaking, 2800.0, 0.9, b->presenceG.current(), sr));
+    }
+    b->filtersInit = true;
     b->avDelay.stepQuantum();
+
+    bool bcSilent = true;
     for (uint32_t i = 0; i < n; ++i) {
-      const float d = static_cast<float>(b->dry.next());
-      const float w = static_cast<float>(b->wet.next());
-      ctx.chScratch[4][i] = ctx.mainOut[0][i] * d;
-      ctx.chScratch[5][i] = ctx.mainOut[1][i] * d;
-      float wl = ctx.mainOut[0][i] * w, wr = ctx.mainOut[1][i] * w;
-      wl = b->lowCut.processL(wl); wr = b->lowCut.processR(wr);
-      wl = b->presence.processL(wl); wr = b->presence.processR(wr);
-      ctx.chScratch[2][i] = wl;
-      ctx.chScratch[3][i] = wr;
+      if (std::fabs(ctx.mainOut[0][i]) > 1e-8f || std::fabs(ctx.mainOut[1][i]) > 1e-8f) {
+        bcSilent = false;
+        break;
+      }
     }
-    float* legs[2] = {ctx.chScratch[2], ctx.chScratch[3]};
-    b->comp.process(legs, 2, n);
-    b->limiter.process(legs, 2, n);
-    for (uint32_t i = 0; i < n; ++i) {
-      float l = ctx.chScratch[2][i] + ctx.chScratch[4][i];
-      float r = ctx.chScratch[3][i] + ctx.chScratch[5][i];
-      b->avDelay.process(l, r);
-      const float st = static_cast<float>(b->stereo.next());
-      const float mo = static_cast<float>(b->mono.next());
-      const float mono = (l + r) * 0.5f;
-      ctx.streamOut[0][i] = l * st + mono * mo;
-      ctx.streamOut[1][i] = r * st + mono * mo;
-      ctx.tmpA[i] = (ctx.streamOut[0][i] + ctx.streamOut[1][i]) * 0.5f;
+    if (bcSilent) {
+      if (b->silentQuanta < 1000000u) ++b->silentQuanta;
+    } else {
+      b->silentQuanta = 0;
     }
-    b->streamWin.push(ctx.tmpA, n);
-    b->grDb.store(b->limiter.reductionDb(), std::memory_order_relaxed);
+    const uint32_t bcSettle = (b->avDelay.target() > 1e-5 || b->avDelay.current() > 1e-5) ? 256u : 32u;
+    if (bcSilent && b->silentQuanta >= bcSettle && b->comp.reductionDb() == 0.0 && b->limiter.reductionDb() == 0.0) {
+      b->dry.stepN(n); b->wet.stepN(n); b->stereo.stepN(n); b->mono.stepN(n);
+      std::memset(ctx.streamOut[0], 0, n * sizeof(float));
+      std::memset(ctx.streamOut[1], 0, n * sizeof(float));
+      if (b->silentQuanta <= bcSettle + 16u) {
+        std::memset(ctx.tmpA, 0, n * sizeof(float));
+        b->streamWin.push(ctx.tmpA, n);
+      }
+      b->grDb.store(0.0, std::memory_order_relaxed);
+    } else {
+      for (uint32_t i = 0; i < n; ++i) {
+        const float d = static_cast<float>(b->dry.next());
+        const float w = static_cast<float>(b->wet.next());
+        ctx.chScratch[4][i] = ctx.mainOut[0][i] * d;
+        ctx.chScratch[5][i] = ctx.mainOut[1][i] * d;
+        float wl = ctx.mainOut[0][i] * w, wr = ctx.mainOut[1][i] * w;
+        wl = b->lowCut.processL(wl); wr = b->lowCut.processR(wr);
+        wl = b->presence.processL(wl); wr = b->presence.processR(wr);
+        ctx.chScratch[2][i] = wl;
+        ctx.chScratch[3][i] = wr;
+      }
+      float* legs[2] = {ctx.chScratch[2], ctx.chScratch[3]};
+      b->comp.process(legs, 2, n);
+      b->limiter.process(legs, 2, n);
+      for (uint32_t i = 0; i < n; ++i) {
+        float l = ctx.chScratch[2][i] + ctx.chScratch[4][i];
+        float r = ctx.chScratch[3][i] + ctx.chScratch[5][i];
+        b->avDelay.process(l, r);
+        const float st = static_cast<float>(b->stereo.next());
+        const float mo = static_cast<float>(b->mono.next());
+        const float mono = (l + r) * 0.5f;
+        ctx.streamOut[0][i] = l * st + mono * mo;
+        ctx.streamOut[1][i] = r * st + mono * mo;
+        ctx.tmpA[i] = (ctx.streamOut[0][i] + ctx.streamOut[1][i]) * 0.5f;
+      }
+      b->streamWin.push(ctx.tmpA, n);
+      b->grDb.store(b->limiter.reductionDb(), std::memory_order_relaxed);
+    }
   }
 
   // ---- Monitor ----

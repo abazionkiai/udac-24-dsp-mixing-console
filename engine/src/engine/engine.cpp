@@ -827,6 +827,138 @@ bool Engine::applyConfig(const Json& j, std::string& err) {
   return true;
 }
 
+bool Engine::applyConfigStruct(const ConsoleConfig& cfg, std::string& err) {
+  std::lock_guard<std::mutex> lock(apiMutex_);
+  ConsoleConfig next = cfg;
+  if (next.master.masterGeqId.empty() && !next.geqInstances.empty()) {
+    next.master.masterGeqId = next.geqInstances[0].id;
+  }
+  const std::string verr = validateConfig(next);
+  if (!verr.empty()) { err = verr; return false; }
+  cfg_ = std::move(next);
+  configLoaded_ = true;
+  syncGeqCurves();
+  rebuildAll();
+  applyAllInitialParams();
+  reclaimer_.tick(nowNanos());
+  return true;
+}
+
+bool Engine::applyChannelStruct(const std::string& id, const ChannelParams& pIn, std::string& err) {
+  std::lock_guard<std::mutex> lock(apiMutex_);
+  if (pIn.id != id) { err = "id mismatch"; return false; }
+  const int slot = channelSlot(id);
+  if (slot < 0) { err = "unknown channel " + id; return false; }
+  const ChannelParams& oldP = cfg_.channels[static_cast<size_t>(slot)];
+  const bool soloChanged = oldP.solo != pIn.solo;
+  const bool structural = oldP.source != pIn.source || oldP.hasFile != pIn.hasFile ||
+                          oldP.inputDeviceId != pIn.inputDeviceId ||
+                          oldP.geqInstanceId != pIn.geqInstanceId ||
+                          oldP.diMainsHz != pIn.diMainsHz ||
+                          oldP.sends.size() != pIn.sends.size();
+  cfg_.channels[static_cast<size_t>(slot)] = pIn;
+  if (structural) {
+    rebuildChannels();
+    for (uint32_t i = 0; i < cfg_.channels.size() && i < kMaxChannels; ++i) {
+      applyChannelParams(cfg_.channels[i], i);
+    }
+  } else if (soloChanged) {
+    for (uint32_t i = 0; i < cfg_.channels.size() && i < kMaxChannels; ++i) {
+      applyChannelParams(cfg_.channels[i], i);
+    }
+  } else {
+    applyChannelParams(pIn, static_cast<uint32_t>(slot));
+  }
+  reclaimer_.tick(nowNanos());
+  return true;
+}
+
+bool Engine::applyBusStruct(const std::string& id, const BusParams& bIn, std::string& err) {
+  std::lock_guard<std::mutex> lock(apiMutex_);
+  int slot = -1;
+  for (size_t i = 0; i < cfg_.buses.size() && i < kMaxBuses; ++i) {
+    if (cfg_.buses[i].id == id) { slot = static_cast<int>(i); break; }
+  }
+  if (slot < 0) { err = "unknown bus " + id; return false; }
+  BusParams b = bIn;
+  b.id = id;
+  b.fader = clampv(b.fader, -60.0, 10.0);
+  if (!b.geqInstanceId.empty() && !curveById(b.geqInstanceId)) {
+    err = "unknown geqInstanceId " + b.geqInstanceId;
+    return false;
+  }
+  const bool structural = cfg_.buses[static_cast<size_t>(slot)].geqInstanceId != b.geqInstanceId;
+  cfg_.buses[static_cast<size_t>(slot)] = b;
+  if (structural) {
+    rebuildBuses();
+    for (uint32_t i = 0; i < cfg_.buses.size() && i < kMaxBuses; ++i) {
+      const BusParams& bp = cfg_.buses[i];
+      enqueueCmd({Cmd::K::BusFader, i, 0, bp.mute ? 0.0 : dbToGain(bp.fader), 0, 0, nullptr});
+    }
+  } else {
+    enqueueCmd({Cmd::K::BusFader, static_cast<uint32_t>(slot), 0,
+                b.mute ? 0.0 : dbToGain(b.fader), 0, 0, nullptr});
+  }
+  reclaimer_.tick(nowNanos());
+  return true;
+}
+
+bool Engine::applyMasterStruct(const MasterParams& mIn, std::string& err) {
+  std::lock_guard<std::mutex> lock(apiMutex_);
+  MasterParams m = mIn;
+  m.outGain = clampv(m.outGain, -40.0, 6.0);
+  m.limiterCeiling = clampv(m.limiterCeiling, -12.0, 0.0);
+  if (!m.masterGeqId.empty() && !curveById(m.masterGeqId)) {
+    err = "unknown masterGeqId " + m.masterGeqId;
+    return false;
+  }
+  const bool structural = cfg_.master.masterGeqId != m.masterGeqId;
+  cfg_.master = m;
+  if (structural) {
+    rebuildMaster();
+  }
+  auto* pod = new CompParamsPod();
+  pod->params = {cfg_.master.limiterCeiling - 2.0, 0.0, 20.0, 0.002, 0.2};
+  enqueueCmd({Cmd::K::MstLimiter, 0, 0, cfg_.master.limiterOn ? 1.0 : 0.0,
+              cfg_.master.limiterOn ? 0.0 : 1.0, 0, pod});
+  enqueueCmd({Cmd::K::MstOut, 0, 0, dbToGain(cfg_.master.outGain), 0, 0, nullptr});
+  setMonitorSourceInternal(cfg_.master.monitorSource);
+  reclaimer_.tick(nowNanos());
+  return true;
+}
+
+bool Engine::applyGeqStruct(const std::string& id, const GeqCfg& gIn, std::string& err) {
+  std::lock_guard<std::mutex> lock(apiMutex_);
+  int idx = -1;
+  for (size_t i = 0; i < cfg_.geqInstances.size(); ++i) {
+    if (cfg_.geqInstances[i].id == id) { idx = static_cast<int>(i); break; }
+  }
+  if (idx < 0) { err = "unknown geq " + id; return false; }
+  GeqCfg g = gIn;
+  g.id = id;
+  g.range = (g.range == 15) ? 15 : 12;
+  const double lim = static_cast<double>(g.range);
+  for (double& v : g.bands) v = clampv(v, -lim, lim);
+  cfg_.geqInstances[static_cast<size_t>(idx)] = g;
+  GeqCurveHolder* h = curveById(id);
+  if (h) {
+    h->bypass.store(g.bypass, std::memory_order_release);
+    std::array<double, kGeqBands> guard{};
+    if (id == cfg_.master.masterGeqId) {
+      std::lock_guard<std::mutex> il(intelMutex_);
+      guard = master_.guardCuts;
+    }
+    publishCurve(g.id, g.bands, guard, 0.015, false);
+  }
+  reclaimer_.tick(nowNanos());
+  return true;
+}
+
+ConsoleConfig Engine::readConfigSnapshot() {
+  std::lock_guard<std::mutex> lock(apiMutex_);
+  return cfg_;
+}
+
 bool Engine::applyChannel(const std::string& id, const Json& j, std::string& err) {
   std::lock_guard<std::mutex> lock(apiMutex_);
   // Removal semantics (protocol v1): a null channel payload removes the
@@ -1477,6 +1609,148 @@ void Engine::resetGuard() {
 // ============================================================================
 // Readouts
 // ============================================================================
+
+EngineStatsSnap Engine::readStats() {
+  std::lock_guard<std::mutex> lock(apiMutex_);
+  EngineStatsSnap s;
+  const bool run = running_.load(std::memory_order_relaxed);
+  const uint64_t total = cbTotal_.load(std::memory_order_relaxed);
+  const uint64_t xruns = cbXruns_.load(std::memory_order_relaxed);
+  s.sampleRate = run ? deviceInfo_.sampleRate : 0;
+  s.baseLatencyMs = deviceInfo_.inputLatencyMs;
+  s.outputLatencyMs = deviceInfo_.outputLatencyMs;
+  s.state = run ? "running" : "closed";
+  size_t nodes = 0;
+  for (uint32_t i = 0; i < kMaxChannels; ++i) nodes += graph_.channels[i].load(std::memory_order_acquire) ? 30 : 0;
+  for (uint32_t i = 0; i < kMaxBuses; ++i) nodes += graph_.buses[i].load(std::memory_order_acquire) ? 34 : 0;
+  nodes += graph_.master.load(std::memory_order_acquire) ? 40 : 0;
+  if (const CrossoverRt* x = graph_.crossover.load(std::memory_order_acquire)) {
+    nodes += 10 + x->bands.size() * 6 + (x->subEnabled ? 8 : 0);
+  }
+  for (uint32_t i = 0; i < kMaxOutputs; ++i) {
+    if (const OutputRt* o = graph_.outputs[i].load(std::memory_order_acquire)) {
+      nodes += 5 + o->chain.size() * 4;
+    }
+  }
+  nodes += graph_.broadcast.load(std::memory_order_acquire) ? 13 : 0;
+  s.nodeCount = static_cast<uint32_t>(nodes);
+  s.xruns = xruns;
+  s.callbackTotal = total;
+  s.stabilityPct = total > 200 ? (1.0 - static_cast<double>(xruns) / static_cast<double>(total)) * 100.0 : -1.0;
+  return s;
+}
+
+EngineHealthSnap Engine::readHealth() {
+  std::lock_guard<std::mutex> lock(apiMutex_);
+  EngineHealthSnap h;
+  const uint64_t count = cbCount_.load(std::memory_order_relaxed);
+  const uint64_t sum = sumDurNs_.load(std::memory_order_relaxed);
+  const uint64_t maxD = maxDurNs_.load(std::memory_order_relaxed);
+  h.running = running_.load(std::memory_order_relaxed);
+  h.device = activeDeviceId_;
+  h.cbCount = count;
+  h.cbLastMs = static_cast<double>(lastDurNs_.load(std::memory_order_relaxed)) / 1e6;
+  h.cbAvgMs = count ? static_cast<double>(sum) / static_cast<double>(count) / 1e6 : 0.0;
+  h.cbMaxMs = static_cast<double>(maxD) / 1e6;
+  h.cbDeadlineMs = static_cast<double>(periodNs_) / 1e6;
+  h.pctOfDeadlineMax = periodNs_ ? static_cast<double>(maxD) / static_cast<double>(periodNs_) * 100.0 : 0.0;
+  h.xruns = cbXruns_.load(std::memory_order_relaxed);
+  h.cmdDrops = cmdDrops_.load(std::memory_order_relaxed);
+  h.recorderDrops = recorder_.droppedFrames();
+  h.rtViolations = rt::violationCount();
+  h.scrubbedSamples = scrubbedSamples_.load(std::memory_order_relaxed);
+  h.roomIntegratedLufs = analysis_.roomIntegratedLufs();
+  h.streamIntegratedLufs = analysis_.streamIntegratedLufs();
+  GuardPod gp;
+  if (analysis_.loadGuard(gp)) {
+    h.feedbackPeakHz = gp.feedbackPeakHz;
+    h.feedbackPeakRisk = gp.feedbackPeakRisk;
+  }
+  return h;
+}
+
+IntelStatusSnap Engine::readIntelStatus() {
+  std::lock_guard<std::mutex> apiLock(apiMutex_);
+  std::lock_guard<std::mutex> il(intelMutex_);
+  IntelStatusSnap out;
+  if (levelers_.size() < kMaxChannels) levelers_.resize(kMaxChannels);
+  const IntelligenceCfg& ic = cfg_.intelligence;
+  out.running = ic.enabled && running_.load(std::memory_order_relaxed);
+  out.lastEventTs = master_.lastEventTs > 0.0 ? master_.lastEventTs * 1000.0 : 0.0;
+  out.cfg = ic;
+  out.channels.reserve(cfg_.channels.size());
+  for (uint32_t s = 0; s < cfg_.channels.size() && s < kMaxChannels; ++s) {
+    if (!graph_.channels[s].load(std::memory_order_relaxed)) continue;
+    const LevelerState& st = levelers_[s];
+    ChannelIntelSnap cs;
+    cs.id = cfg_.channels[s].id;
+    cs.name = cfg_.channels[s].name;
+    cs.phase = st.phase;
+    cs.engaged = st.engaged;
+    cs.clip = st.clip;
+    cs.gainDb = st.gainDb;
+    cs.suggestedDb = st.suggestedDb;
+    cs.rmsDb = st.rmsDb;
+    cs.peakDb = st.peakDb;
+    out.channels.push_back(std::move(cs));
+  }
+  out.masterSlowDb = master_.slowDb;
+  out.masterFastPeakDb = master_.fastPeakDb;
+  out.masterLimiterGrDb = master_.limiterGrDb;
+  out.masterAgcDb = master_.agcDb;
+  out.masterAgcPhase = master_.agcPhase;
+  out.driveSlowDb = master_.driveSlowDb;
+  out.driveQuasiPeakDb = master_.driveQuasiPeakDb;
+  out.stress = master_.stress;
+  out.stressActive = master_.stressActive;
+  out.clip = master_.clip;
+  out.clipEvents10s = master_.clipEvents10s;
+  out.guardTrimDb = master_.guardTrimDb;
+  out.suggestedMasterDb = master_.suggestedMasterDb;
+  GuardPod gp;
+  if (analysis_.loadGuard(gp)) {
+    for (size_t i = 0; i < kGeqBands; ++i) out.bandEnergyDb[i] = gp.bandEnergyDb[i];
+  } else {
+    out.bandEnergyDb.fill(-120.0);
+  }
+  out.guardCuts = master_.guardCuts;
+  out.strikes = master_.strikes;
+  out.suggestions = suggestions_;
+  for (auto& sg : out.suggestions) {
+    if (!sg.channelId.empty() && sg.channelName.empty()) {
+      for (const auto& c : cfg_.channels) {
+        if (c.id == sg.channelId) { sg.channelName = c.name; break; }
+      }
+    }
+  }
+  return out;
+}
+
+std::vector<EngineEvent> Engine::readEvents(uint32_t limit) {
+  std::lock_guard<std::mutex> lock(eventsMutex_);
+  const size_t n = std::min<size_t>(events_.size(), limit ? limit : 50);
+  std::vector<EngineEvent> out;
+  out.reserve(n);
+  for (size_t i = events_.size() - n; i < events_.size(); ++i) {
+    out.push_back(events_[i]);
+  }
+  return out;
+}
+
+std::string Engine::activeDeviceId() {
+  std::lock_guard<std::mutex> lock(apiMutex_);
+  return activeDeviceId_;
+}
+
+bool Engine::monitorMuted() {
+  std::lock_guard<std::mutex> lock(apiMutex_);
+  return monitorMuted_;
+}
+
+double Engine::monitorLevelDb() {
+  std::lock_guard<std::mutex> lock(apiMutex_);
+  return monitorLevelDb_;
+}
 
 std::string Engine::statsJson() {
   std::lock_guard<std::mutex> lock(apiMutex_);

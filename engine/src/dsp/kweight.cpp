@@ -98,10 +98,40 @@ void LoudnessMeter::reset() {
   blocks_.clearForProducer();
   tpMax_.store(0.0, std::memory_order_relaxed);
   blocksOut_.store(0, std::memory_order_relaxed);
+  silentFrames_ = 0;
 }
 
 void LoudnessMeter::process(const float* const* ch, uint32_t nch, uint32_t frames) {
   const uint32_t nc = std::min(nch, channels_);
+  bool blockSilent = true;
+  for (uint32_t c = 0; c < nc && blockSilent; ++c) {
+    for (uint32_t i = 0; i < frames; ++i) {
+      if (std::fabs(ch[c][i]) > 1e-8f) { blockSilent = false; break; }
+    }
+  }
+  if (blockSilent) {
+    if (silentFrames_ < 1000000u) silentFrames_ += frames;
+  } else {
+    silentFrames_ = 0;
+  }
+  if (blockSilent && silentFrames_ >= 4096u) {
+    // K-weighting biquads & 16-tap 4x oversampling FIRs are settled at zero;
+    // advance the 100 ms hop counter in O(1) while preserving exact LUFS timing.
+    hopSamples_ += frames;
+    while (hopSamples_ >= hopTarget_) {
+      hopSamples_ -= hopTarget_;
+      if (hopsCompleted_ < 4) ++hopsCompleted_;
+      double z = 0.0;
+      for (uint32_t c = 0; c < channels_; ++c) z += acc_[hopIdx_][c] / static_cast<double>(blockTarget_);
+      acc_[hopIdx_][0] = 0.0;
+      acc_[hopIdx_][1] = 0.0;
+      hopIdx_ = (hopIdx_ + 1) & 3;
+      if (hopsCompleted_ >= 4) {
+        if (blocks_.push(z)) blocksOut_.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+    return;
+  }
   for (uint32_t i = 0; i < frames; ++i) {
     for (uint32_t c = 0; c < nc; ++c) {
       const double x = static_cast<double>(ch[c][i]);

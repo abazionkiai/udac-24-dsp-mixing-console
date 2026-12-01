@@ -59,6 +59,7 @@ class LoudnessMeter {
   std::atomic<double> tpMax_{0.0};
   std::atomic<uint64_t> blocksOut_{0};
   Polyphase2x tpUp1_[2], tpUp2_[2];
+  uint32_t silentFrames_ = 0;
 };
 
 // Reader side (analysis thread): momentary / short-term / gated integrated.

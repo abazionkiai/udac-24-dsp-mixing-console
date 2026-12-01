@@ -24,6 +24,8 @@ class DelayLine {
     time_.setTau(sr, tauSeconds);
   }
   void setTarget(double seconds) { time_.setTarget(seconds); }
+  double current() const { return time_.current(); }
+  double target() const { return time_.target(); }
   void clear() {
     std::fill(buf_.begin(), buf_.end(), 0.0f);
     wpos_ = 0;
@@ -62,6 +64,8 @@ class StereoDelayLine {
     r_.init(maxSeconds, sr, tauSeconds);
   }
   void setTarget(double seconds) { l_.setTarget(seconds); r_.setTarget(seconds); }
+  double current() const { return l_.current(); }
+  double target() const { return l_.target(); }
   void clear() { l_.clear(); r_.clear(); }
   void stepQuantum() { l_.stepQuantum(); r_.stepQuantum(); }
   inline void process(float& L, float& R) {

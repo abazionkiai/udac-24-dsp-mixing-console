@@ -85,12 +85,12 @@ if(UDAC_ENABLE_ASIO)
   list(APPEND UDAC_DEFINES UDAC_HAVE_ASIO=1)
 endif()
 
-# Internal static core (tests + tool link this; full C++ surface) ...
+# Internal static core (tests, tool, and native C++ UI link this; full C++ surface) ...
 add_library(udac_engine_core STATIC ${UDAC_SOURCES})
 target_compile_definitions(udac_engine_core PUBLIC UDAC_STATIC=1 PRIVATE ${UDAC_DEFINES})
 target_include_directories(udac_engine_core
-  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
-          ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+          $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 if(UDAC_ENABLE_ASIO)
   target_include_directories(udac_engine_core PRIVATE ${UDAC_ASIO_SDK_PATH}/common)
 endif()
@@ -139,7 +139,7 @@ endif()
 # ---- Offline deterministic test suite ------------------------------------------
 if(UDAC_BUILD_TESTS)
   enable_testing()
-  foreach(t test_core test_dsp test_graph test_engine test_intel)
+  foreach(t test_core test_dsp test_graph test_engine test_intel test_facade)
     add_executable(${t} tests/${t}.cpp)
     target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(${t} PRIVATE udac_engine_core)
