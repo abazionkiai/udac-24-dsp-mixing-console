@@ -17,6 +17,7 @@ static void printUsage() {
               "  udac_tool render <seconds> <out.wav> [config.json]\n"
               "  udac_tool bench [seconds] [channels]\n"
               "  udac_tool health [seconds]\n"
+              "  udac_tool probe <deviceId> [seconds] [sampleRate] [bufferFrames]\n"
               "  udac_tool trace <channelId> [config.json]\n");
 }
 
@@ -145,6 +146,52 @@ int main(int argc, char** argv) {
     engine.stop();
     std::printf("final stats: %s\n", engine.statsJson().c_str());
     std::printf("final health: %s\n", engine.healthJson().c_str());
+    return 0;
+  }
+  if (cmd == "probe") {
+    if (argc < 3) { printUsage(); return 1; }
+    const std::string devId = argv[2];
+    const double secs = argc > 3 ? std::atof(argv[3]) : 2.0;
+    const uint32_t sr = argc > 4 ? static_cast<uint32_t>(std::atoi(argv[4])) : 48000u;
+    const uint32_t bf = argc > 5 ? static_cast<uint32_t>(std::atoi(argv[5])) : 256u;
+    // Silent/open configuration so probing real speakers never emits unexpected audio.
+    Json cfg = Json::makeObj();
+    Json channels = Json::makeArr();
+    Json ch = Json::makeObj();
+    ch.set("id", Json::makeStr("ch1"));
+    ch.set("name", Json::makeStr("PROBE"));
+    ch.set("source", Json::makeStr("open"));
+    channels.push(std::move(ch));
+    cfg.set("channels", std::move(channels));
+    std::string err;
+    if (!engine.applyConfig(cfg, err)) {
+      std::printf("probe config error: %s\n", err.c_str());
+      return 1;
+    }
+    if (!engine.start(devId, sr, bf, err)) {
+      std::printf("probe start failed (%s): %s\n", devId.c_str(), err.c_str());
+      return 1;
+    }
+    const int ms = static_cast<int>(std::max(0.2, secs) * 1000.0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    const std::string stats = engine.statsJson();
+    const std::string health = engine.healthJson();
+    engine.stop();
+    std::printf("probe ok (%s)\nstats:  %s\nhealth: %s\n", devId.c_str(), stats.c_str(), health.c_str());
+    Json h;
+    if (Json::parse(health, h, err)) {
+      const Json* cb = h.get("callback");
+      const double cnt = cb ? cb->numOr("count", 0.0) : 0.0;
+      const double scrubbed = h.numOr("scrubbedSamples", 0.0);
+      if (cnt <= 0.0) {
+        std::printf("probe failed: zero audio callbacks delivered\n");
+        return 1;
+      }
+      if (scrubbed > 0.0) {
+        std::printf("probe failed: %.0f non-finite samples scrubbed\n", scrubbed);
+        return 1;
+      }
+    }
     return 0;
   }
   if (cmd == "trace") {

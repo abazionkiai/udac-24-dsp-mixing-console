@@ -252,10 +252,10 @@ static void testRtStress() {
   // and no catastrophic hang" is gated there. The inter-arrival xrun ratio
   // is intentionally not gated under sanitizers: it measures pacing fidelity
   // of the instrumented build, not of the engine.
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_UNDEFINED__)
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_UNDEFINED__) || defined(__SANITIZE_THREAD__)
 #define UDAC_SANITIZED_BUILD 1
 #elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(undefined_behavior_sanitizer)
+#if __has_feature(address_sanitizer) || __has_feature(undefined_behavior_sanitizer) || __has_feature(thread_sanitizer)
 #define UDAC_SANITIZED_BUILD 1
 #endif
 #endif

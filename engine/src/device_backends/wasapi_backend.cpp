@@ -727,7 +727,11 @@ std::unique_ptr<WasapiDevice> WasapiDevice::open(const std::string& deviceId, Mo
 
   REFERENCE_TIME latency = 0;
   client->GetStreamLatency(&latency);
-  const double latencyMs = static_cast<double>(latency) / 10000.0;
+  const double rawLatencyMs = static_cast<double>(latency) / 10000.0;
+  const double bufferMs = 1000.0 * static_cast<double>(bufferFrames) / static_cast<double>(rate);
+  // In shared mode, GetStreamLatency() often returns 0 before Start() or
+  // excludes the endpoint buffer period; report at least the endpoint period.
+  const double latencyMs = rawLatencyMs > 0.0 ? rawLatencyMs : bufferMs;
 
   dev->info_.sampleRate = rate;
   dev->info_.bufferFrames = bufferFrames;

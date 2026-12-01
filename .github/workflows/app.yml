@@ -73,6 +73,9 @@ jobs:
       - name: Typecheck (strict)
         run: bunx tsc --noEmit
 
+      - name: Next.js production build
+        run: bunx next build
+
       - name: Syntax check desktop, mobile launcher, and scripts
         run: |
           node --check desktop/main.js
@@ -96,3 +99,33 @@ jobs:
           done
           curl -sf http://127.0.0.1:3030/health
           bun smoke.test.ts
+
+      - name: Remote-hub smoke (pairing, lockout, clamp, revocation, grace-window hijack)
+        run: |
+          set -euo pipefail
+          cd mini-services/remote-hub
+          bun install --frozen-lockfile
+          bun index.ts > /tmp/remote-hub-ci.log 2>&1 &
+          HUB_PID=$!
+          trap 'kill "$HUB_PID" 2>/dev/null || true; cat /tmp/remote-hub-ci.log || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3035/health > /dev/null; then break; fi
+            sleep 0.25
+          done
+          curl -sf http://127.0.0.1:3035/health
+          bun smoke.test.ts
+
+      - name: OBS-bridge smoke (Origin/token auth, PCM fan-out, eviction safety, MP3 stream)
+        run: |
+          set -euo pipefail
+          cd mini-services/obs-bridge
+          bun install --frozen-lockfile
+          OBS_BRIDGE_TOKEN=ci-smoke-token bun index.ts > /tmp/obs-bridge-ci.log 2>&1 &
+          OBS_PID=$!
+          trap 'kill "$OBS_PID" 2>/dev/null || true; cat /tmp/obs-bridge-ci.log || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3031/status > /dev/null; then break; fi
+            sleep 0.25
+          done
+          curl -sf http://127.0.0.1:3031/status
+          OBS_BRIDGE_TOKEN=ci-smoke-token bun smoke.test.ts

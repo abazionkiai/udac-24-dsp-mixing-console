@@ -61,6 +61,21 @@ jobs:
         working-directory: engine/build/asan
         run: ctest --output-on-failure
 
+      - name: Configure (TSan — data-race verification)
+        run: |
+          cmake -S engine -B engine/build/tsan \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+            -DUDAC_BUILD_TOOL=OFF
+
+      - name: Build (TSan)
+        run: cmake --build engine/build/tsan -j "$(nproc)"
+
+      - name: Test (TSan — zero data races across RT/analysis/supervisor/API threads)
+        working-directory: engine/build/tsan
+        run: ctest --output-on-failure
+
       - name: Configure (Release)
         run: cmake -S engine -B engine/build/release -DCMAKE_BUILD_TYPE=Release
 
