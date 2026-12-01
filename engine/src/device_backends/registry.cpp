@@ -3,10 +3,10 @@
 #include "virtual_device.h"
 
 #if defined(UDAC_HAVE_WASAPI)
-std::unique_ptr<IDeviceBackend> createWasapiBackend();
+std::unique_ptr<udac::IDeviceBackend> createWasapiBackend();
 #endif
 #if defined(UDAC_HAVE_ASIO)
-std::unique_ptr<IDeviceBackend> createAsioBackend(const std::string& sdkInclude);
+std::unique_ptr<udac::IDeviceBackend> createAsioBackend(const std::string& sdkInclude);
 #endif
 
 namespace udac {

@@ -34,25 +34,36 @@ const char* udac_engine_version(void) { return engineVersionString(); }
 int udac_abi_version(void) { return UDAC_ABI_VERSION; }
 
 udac_engine* udac_engine_create(const char* jsonStart, char* err, size_t errCap) {
-  Engine* e = new Engine();
-  if (jsonStart && jsonStart[0] != '\0') {
-    std::string jerr;
-    Json j;
-    if (Json::parse(jsonStart, j, jerr)) {
+  try {
+    Engine* e = new Engine();
+    if (jsonStart && jsonStart[0] != '\0') {
+      std::string jerr;
+      Json j;
+      if (!Json::parse(jsonStart, j, jerr)) {
+        if (err && errCap) writeStr(err, errCap, jerr);
+        delete e;
+        return nullptr;
+      }
       if (!e->applyConfig(j, jerr)) {
         if (err && errCap) writeStr(err, errCap, jerr);
         delete e;
         return nullptr;
       }
-    } else if (err && errCap) {
-      writeStr(err, errCap, jerr);
     }
+    return reinterpret_cast<udac_engine*>(e);
+  } catch (const std::exception& ex) {
+    if (err && errCap) writeStr(err, errCap, ex.what());
+    return nullptr;
+  } catch (...) {
+    if (err && errCap) writeStr(err, errCap, "engine create failed");
+    return nullptr;
   }
-  return reinterpret_cast<udac_engine*>(e);
 }
 
 void udac_engine_destroy(udac_engine* h) {
-  if (h) delete asEngine(h);
+  try {
+    if (h) delete asEngine(h);
+  } catch (...) {}
 }
 
 int udac_engine_running(udac_engine* h) {
@@ -61,61 +72,89 @@ int udac_engine_running(udac_engine* h) {
 
 int udac_engine_start(udac_engine* h, const char* jsonStart, char* err, size_t errCap) {
   if (!h) return 0;
-  Engine* e = asEngine(h);
-  std::string device = "";  // empty = platform default output
-  uint32_t rate = 48000, buffer = 256;
-  if (jsonStart && jsonStart[0] != '\0') {
-    Json j;
-    std::string jerr;
-    if (Json::parse(jsonStart, j, jerr)) {
+  try {
+    Engine* e = asEngine(h);
+    std::string device = "";  // empty = platform default output
+    uint32_t rate = 48000, buffer = 256;
+    if (jsonStart && jsonStart[0] != '\0') {
+      Json j;
+      std::string jerr;
+      if (!Json::parse(jsonStart, j, jerr)) {
+        if (err && errCap) writeStr(err, errCap, jerr);
+        return 0;
+      }
       device = j.strOr("device", device);
-      rate = static_cast<uint32_t>(j.numOr("sampleRate", rate));
-      buffer = static_cast<uint32_t>(j.numOr("bufferFrames", buffer));
+      const double rNum = j.numOr("sampleRate", static_cast<double>(rate));
+      const double bNum = j.numOr("bufferFrames", static_cast<double>(buffer));
+      if (rNum > 0.0 && rNum <= 384000.0) rate = static_cast<uint32_t>(rNum);
+      if (bNum > 0.0 && bNum <= 8192.0) buffer = static_cast<uint32_t>(bNum);
     }
-  }
-  std::string serr;
-  if (!e->start(device, rate, buffer, serr)) {
-    if (err && errCap) writeStr(err, errCap, serr);
+    std::string serr;
+    if (!e->start(device, rate, buffer, serr)) {
+      if (err && errCap) writeStr(err, errCap, serr);
+      return 0;
+    }
+    return 1;
+  } catch (const std::exception& ex) {
+    if (err && errCap) writeStr(err, errCap, ex.what());
+    return 0;
+  } catch (...) {
+    if (err && errCap) writeStr(err, errCap, "engine start failed");
     return 0;
   }
-  return 1;
 }
 
 void udac_engine_stop(udac_engine* h) {
-  if (h) asEngine(h)->stop();
+  try {
+    if (h) asEngine(h)->stop();
+  } catch (...) {}
 }
 
 int udac_apply_config(udac_engine* h, const char* json, char* err, size_t errCap) {
   if (!h || !json) return 0;
-  Json j;
-  std::string jerr;
-  if (!Json::parse(json, j, jerr)) {
-    if (err && errCap) writeStr(err, errCap, jerr);
+  try {
+    Json j;
+    std::string jerr;
+    if (!Json::parse(json, j, jerr)) {
+      if (err && errCap) writeStr(err, errCap, jerr);
+      return 0;
+    }
+    std::string aerr;
+    if (!asEngine(h)->applyConfig(j, aerr)) {
+      if (err && errCap) writeStr(err, errCap, aerr);
+      return 0;
+    }
+    return 1;
+  } catch (const std::exception& ex) {
+    if (err && errCap) writeStr(err, errCap, ex.what());
+    return 0;
+  } catch (...) {
     return 0;
   }
-  std::string aerr;
-  if (!asEngine(h)->applyConfig(j, aerr)) {
-    if (err && errCap) writeStr(err, errCap, aerr);
-    return 0;
-  }
-  return 1;
 }
 
 int udac_apply_channel(udac_engine* h, const char* chId, const char* json, char* err,
                        size_t errCap) {
   if (!h || !chId || !json) return 0;
-  Json j;
-  std::string jerr;
-  if (!Json::parse(json, j, jerr)) {
-    if (err && errCap) writeStr(err, errCap, jerr);
+  try {
+    Json j;
+    std::string jerr;
+    if (!Json::parse(json, j, jerr)) {
+      if (err && errCap) writeStr(err, errCap, jerr);
+      return 0;
+    }
+    std::string aerr;
+    if (!asEngine(h)->applyChannel(chId, j, aerr)) {
+      if (err && errCap) writeStr(err, errCap, aerr);
+      return 0;
+    }
+    return 1;
+  } catch (const std::exception& ex) {
+    if (err && errCap) writeStr(err, errCap, ex.what());
+    return 0;
+  } catch (...) {
     return 0;
   }
-  std::string aerr;
-  if (!asEngine(h)->applyChannel(chId, j, aerr)) {
-    if (err && errCap) writeStr(err, errCap, aerr);
-    return 0;
-  }
-  return 1;
 }
 
 int udac_remove_channel(udac_engine* h, const char* chId, char* err, size_t errCap) {
@@ -250,14 +289,18 @@ int udac_read_meters(udac_engine* h, double* out, int maxDoubles) {
 }
 
 int udac_read_spectrum(udac_engine* h, int target, uint8_t* out, int maxBytes, double* binHzOut) {
-  if (!h || !out) return 0;
-  std::vector<uint8_t> bytes;
-  double binHz = 0.0;
-  if (!asEngine(h)->readSpectrum(target, bytes, binHz)) return 0;
-  if (binHzOut) *binHzOut = binHz;
-  const int n = static_cast<int>(std::min<size_t>(bytes.size(), static_cast<size_t>(maxBytes)));
-  std::memcpy(out, bytes.data(), static_cast<size_t>(n));
-  return n;
+  if (!h || !out || maxBytes <= 0) return 0;
+  try {
+    std::vector<uint8_t> bytes;
+    double binHz = 0.0;
+    if (!asEngine(h)->readSpectrum(target, bytes, binHz)) return 0;
+    if (binHzOut) *binHzOut = binHz;
+    const int n = static_cast<int>(std::min<size_t>(bytes.size(), static_cast<size_t>(maxBytes)));
+    std::memcpy(out, bytes.data(), static_cast<size_t>(n));
+    return n;
+  } catch (...) {
+    return 0;
+  }
 }
 
 size_t udac_stats(udac_engine* h, char* buf, size_t cap) {

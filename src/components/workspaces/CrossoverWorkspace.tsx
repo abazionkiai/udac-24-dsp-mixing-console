@@ -516,9 +516,11 @@ function XoverResponse({
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           const w = canvas.clientWidth;
           const h = canvas.clientHeight;
-          if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-            canvas.width = w * dpr;
-            canvas.height = h * dpr;
+          const pw = Math.round(w * dpr);
+          const ph = Math.round(h * dpr);
+          if (canvas.width !== pw || canvas.height !== ph) {
+            canvas.width = pw;
+            canvas.height = ph;
           }
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.fillStyle = "#0b0d11";

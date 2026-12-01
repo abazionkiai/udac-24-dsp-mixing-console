@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { z } from "zod"
+import { guardApiMutation } from "@/lib/apiGuard"
 import { db } from "@/lib/db"
 
 export const dynamic = "force-dynamic"
@@ -17,8 +18,8 @@ const updateSceneSchema = z.object({
   description: z.string().max(1000).nullable().optional(),
   data: z
     .unknown()
-    .refine((v) => v === undefined || (typeof v === "object" && v !== null), {
-      message: "data must be an object",
+    .refine((v) => v === undefined || (typeof v === "object" && v !== null && !Array.isArray(v)), {
+      message: "data must be a JSON object",
     }),
 })
 
@@ -41,6 +42,8 @@ export async function GET(_req: Request, { params }: RouteContext) {
 }
 
 export async function PUT(req: Request, { params }: RouteContext) {
+  const blocked = guardApiMutation(req)
+  if (blocked) return blocked
   try {
     const { id } = await params
     const body: unknown = await req.json().catch(() => null)
@@ -55,6 +58,12 @@ export async function PUT(req: Request, { params }: RouteContext) {
     const existing = await db.scene.findUnique({ where: { id } })
     if (!existing) {
       return NextResponse.json({ error: "Scene not found" }, { status: 404 })
+    }
+    if (existing.isLocked || existing.category === "factory") {
+      return NextResponse.json(
+        { error: "Factory scenes are locked" },
+        { status: 403 },
+      )
     }
 
     const { name, description, data } = parsed.data
@@ -84,7 +93,9 @@ export async function PUT(req: Request, { params }: RouteContext) {
   }
 }
 
-export async function DELETE(_req: Request, { params }: RouteContext) {
+export async function DELETE(req: Request, { params }: RouteContext) {
+  const blocked = guardApiMutation(req)
+  if (blocked) return blocked
   try {
     const { id } = await params
     const scene = await db.scene.findUnique({ where: { id } })

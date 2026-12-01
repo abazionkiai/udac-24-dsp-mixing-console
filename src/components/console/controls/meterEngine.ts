@@ -238,7 +238,7 @@ export function drawMeterVertical(
       ctx.fillRect(barX, top, barW, Math.max(1, cellH));
     }
     if (opts.showHold && st.holdDb > DB_MIN + 1) {
-      const idx = Math.floor((mBot - holdY) / pitch);
+      const idx = Math.floor((holdY - mTop) / pitch);
       if (idx >= 0 && idx < n) {
         ctx.fillStyle = 'rgba(232, 234, 240, 0.8)';
         ctx.fillRect(barX, mTop + idx * pitch, barW, Math.max(1, cellH));

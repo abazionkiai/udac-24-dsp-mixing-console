@@ -65,6 +65,7 @@ interface RemoteEntry {
   tokens: number
   lastRefill: number
   malformed: number
+  tombstoneTimer?: ReturnType<typeof setTimeout> | null
 }
 
 interface Room {
@@ -75,8 +76,8 @@ interface Room {
   codeExp: number
   readOnly: boolean
   remotes: Map<string, RemoteEntry>
-  /** source key → failed pair attempts */
-  fails: Map<string, { count: number; firstAt: number }>
+  /** source key → failed pair attempts + lockout expiry */
+  fails: Map<string, { count: number; lockedUntil: number }>
   createdAt: number
 }
 
@@ -149,10 +150,15 @@ const sanitizeName = (raw: unknown): string => {
   return s || 'REMOTE'
 }
 
-/** source identity for lockout accounting (behind Caddy: X-Real-IP) */
+/** source identity for lockout accounting — only trust X-Real-IP from loopback proxy (Caddy). */
 const sourceOf = (socket: Socket): string => {
-  const ip = socket.handshake.headers['x-real-ip']
-  return typeof ip === 'string' ? ip : socket.handshake.address ?? 'unknown'
+  const peer = socket.handshake.address ?? 'unknown'
+  const isLoopback = peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1'
+  if (isLoopback) {
+    const ip = socket.handshake.headers['x-real-ip']
+    if (typeof ip === 'string' && ip.trim().length > 0) return ip.trim()
+  }
+  return peer
 }
 
 const refreshCode = (r: Room): { code: string; codeExp: number } => {
@@ -223,7 +229,7 @@ const normalizeCommand = (raw: unknown): { ok: true; cmd: Record<string, unknown
     case 'ch.gain':
       if (!isStr(raw.ch) || !isNum(raw.db)) return { ok: false }
       cmd.ch = raw.ch
-      cmd.db = clampNum(raw.db, -12, 60)
+      cmd.db = clampNum(raw.db, -60, 0)
       break
     case 'ch.drive':
       if (!isStr(raw.ch) || !isNum(raw.db)) return { ok: false }
@@ -382,22 +388,19 @@ io.on('connection', (socket) => {
       return
     }
 
-    // a different live console is already hosting — rejected (safe default)
-    if (room !== null && hostGraceTimer === null) {
+    // a different live console is already hosting (or within its reconnect grace window) — rejected
+    if (room !== null) {
       const live = io.sockets.sockets.get(room.hostSocketId)
-      if (live && live.connected) {
+      if (hostGraceTimer !== null || (live && live.connected)) {
         socket.emit('host:error', { code: 'HOST_EXISTS', message: 'Another console is already hosting on this network.' })
         log(`host register from ${src} REJECTED — room already hosted by ${room.hostId}`)
         return
       }
+      closeRoom('stale host replaced')
     }
 
-    if (hostGraceTimer !== null) {
-      clearTimeout(hostGraceTimer)
-      hostGraceTimer = null
-    }
-
-    const id = hostId ?? makeId('host')
+    // Always generate fresh host IDs server-side for new rooms.
+    const id = makeId('host')
     room = {
       hostId: id,
       hostSocketId: socket.id,
@@ -510,6 +513,19 @@ io.on('connection', (socket) => {
       socket.emit('remote:error', { code: 'BAD_SESSION', message: 'Pairing session expired — enter the code again.' })
       return
     }
+    const active = Array.from(room.remotes.values()).filter((r) => r.socketId !== null && r.id !== e.id).length
+    if (active >= MAX_REMOTES) {
+      socket.emit('remote:error', { code: 'ROOM_FULL', message: `Console already has ${MAX_REMOTES} remotes connected.` })
+      return
+    }
+    if (e.tombstoneTimer) {
+      clearTimeout(e.tombstoneTimer)
+      e.tombstoneTimer = null
+    }
+    if (e.socketId !== null && e.socketId !== socket.id) {
+      const prevSock = io.sockets.sockets.get(e.socketId)
+      if (prevSock) prevSock.disconnect(true)
+    }
     e.socketId = socket.id
     socket.emit('remote:paired', {
       remoteId: e.id,
@@ -541,13 +557,15 @@ io.on('connection', (socket) => {
     // source lockout (failed attempts)
     const f = room.fails.get(src)
     const now = Date.now()
-    if (f !== undefined && f.count >= MAX_FAILS && now - f.firstAt < LOCKOUT_MS + CODE_TTL_MS) {
-      if (now - f.firstAt < LOCKOUT_MS) {
+    if (f !== undefined) {
+      if (f.lockedUntil > now) {
         socket.emit('remote:error', { code: 'LOCKED', message: 'Too many attempts — wait one minute.' })
         log(`pair from ${src} BLOCKED (lockout)`)
         return
       }
-      room.fails.delete(src)
+      if (f.lockedUntil > 0 && now >= f.lockedUntil) {
+        room.fails.delete(src)
+      }
     }
 
     // expiry
@@ -566,8 +584,11 @@ io.on('connection', (socket) => {
 
     // the code itself
     if (!codeMatches(room.code, payload.code)) {
-      const entry = room.fails.get(src) ?? { count: 0, firstAt: now }
+      const entry = room.fails.get(src) ?? { count: 0, lockedUntil: 0 }
       entry.count += 1
+      if (entry.count >= MAX_FAILS) {
+        entry.lockedUntil = now + LOCKOUT_MS
+      }
       room.fails.set(src, entry)
       socket.emit('remote:error', { code: 'BAD_CODE', message: 'Wrong code.' })
       log(`pair from ${src} FAILED (${entry.count}/${MAX_FAILS})`)
@@ -623,12 +644,16 @@ io.on('connection', (socket) => {
       return
     }
 
-    const norm = isRecord(payload) ? normalizeCommand(payload.cmd) : { ok: false }
+    const norm = isRecord(payload) ? normalizeCommand(payload.cmd) : { ok: false as const }
     if (!norm.ok) {
       e.malformed += 1
       if (e.malformed >= 3) {
-        log(`remote ${e.id} DISCONNECTED — 3 malformed commands`)
+        log(`remote ${e.id} REVOKED & DISCONNECTED — 3 malformed commands`)
+        if (e.tombstoneTimer) clearTimeout(e.tombstoneTimer)
+        room.remotes.delete(e.id)
         socket.disconnect(true)
+        const host = io.sockets.sockets.get(room.hostSocketId)
+        if (host) host.emit('host:remotes', { remotes: remoteList(room) })
         return
       }
       socket.emit('remote:denied', { seq, reason: 'MALFORMED' })
@@ -681,7 +706,9 @@ io.on('connection', (socket) => {
       log(`remote DISCONNECTED ${e.id} ("${e.name}") — ${REMOTE_TOMBSTONE_MS} ms resume window`)
       // the tombstone keeps the session token valid so a reload / WiFi blip
       // can resume; after the window the remote is truly gone
-      setTimeout(() => {
+      if (e.tombstoneTimer) clearTimeout(e.tombstoneTimer)
+      e.tombstoneTimer = setTimeout(() => {
+        e.tombstoneTimer = null
         if (room !== null) {
           const still = room.remotes.get(e.id)
           if (still !== undefined && still.socketId === null) {

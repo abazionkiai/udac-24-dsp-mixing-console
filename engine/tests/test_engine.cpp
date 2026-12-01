@@ -2,11 +2,16 @@
 // recording, OBS tap, RT stress with representative load, command flood.
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <thread>
 
 #include "../src/engine/engine.h"
 
 using namespace udac;
+
+static std::string tmpWav(const char* name) {
+  return (std::filesystem::temp_directory_path() / name).string();
+}
 
 static int g_failed = 0, g_total = 0;
 #define CHECK(cond)                                                \
@@ -53,9 +58,10 @@ static void testOfflineRender() {
   Engine e;
   std::string err;
   CHECK(e.applyConfig(sineChannelConfig(), err));
-  CHECK(e.offlineRender(2.0, "/tmp/udac_render.wav", err));
+  const std::string renderPath = tmpWav("udac_render.wav");
+  CHECK(e.offlineRender(2.0, renderPath, err));
   WavData rd;
-  CHECK(wavReadFile("/tmp/udac_render.wav", rd, err));
+  CHECK(wavReadFile(renderPath, rd, err));
   CHECK(rd.sampleRate == 48000);
   CHECK(rd.channels == 2);
   CHECK(rd.frames() > 95000 && rd.frames() < 97000);
@@ -167,11 +173,12 @@ static void testLiveEngine() {
   CHECK(spec.size() == 4096);
   CHECK_NEAR(binHz, 48000.0 / 8192.0, 1e-9);
   // Recording.
-  CHECK(e.recordStart("/tmp/udac_rec.wav", err));
+  const std::string recPath = tmpWav("udac_rec.wav");
+  CHECK(e.recordStart(recPath, err));
   std::this_thread::sleep_for(std::chrono::milliseconds(1200));
   e.recordStop();
   WavData rd;
-  CHECK(wavReadFile("/tmp/udac_rec.wav", rd, err));
+  CHECK(wavReadFile(recPath, rd, err));
   CHECK(rd.frames() > 40000 && rd.frames() < 70000);
   // OBS tap.
   CHECK(e.setObsTap(true));
@@ -245,9 +252,15 @@ static void testRtStress() {
   // and no catastrophic hang" is gated there. The inter-arrival xrun ratio
   // is intentionally not gated under sanitizers: it measures pacing fidelity
   // of the instrumented build, not of the engine.
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_UNDEFINED__) ||      \
-    (defined(__has_feature) && (__has_feature(address_sanitizer) ||         \
-                                 __has_feature(undefined_behavior_sanitizer)))
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_UNDEFINED__)
+#define UDAC_SANITIZED_BUILD 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(undefined_behavior_sanitizer)
+#define UDAC_SANITIZED_BUILD 1
+#endif
+#endif
+
+#if defined(UDAC_SANITIZED_BUILD)
   std::printf("  (sanitizer build: correctness-only RT gates)\n");
   (void)lastMs; (void)xruns; (void)cbTotal;  // release-gate-only diagnostics
   CHECK(cbCount > 150);                          // callback loop stayed alive
@@ -259,6 +272,7 @@ static void testRtStress() {
   CHECK(maxMs < deadlineMs * 3.0);               // no catastrophic overruns
   CHECK(xruns / std::max(1.0, cbTotal) < 0.10);
 #endif
+#undef UDAC_SANITIZED_BUILD
   e.stop();
 }
 
@@ -267,11 +281,13 @@ static void testOfflineDeterminism() {
   std::string err;
   CHECK(a.applyConfig(stressConfig(4), err));
   CHECK(b.applyConfig(stressConfig(4), err));
-  CHECK(a.offlineRender(1.0, "/tmp/udac_det_a.wav", err));
-  CHECK(b.offlineRender(1.0, "/tmp/udac_det_b.wav", err));
+  const std::string pa = tmpWav("udac_det_a.wav");
+  const std::string pb = tmpWav("udac_det_b.wav");
+  CHECK(a.offlineRender(1.0, pa, err));
+  CHECK(b.offlineRender(1.0, pb, err));
   WavData ra, rb;
-  CHECK(wavReadFile("/tmp/udac_det_a.wav", ra, err));
-  CHECK(wavReadFile("/tmp/udac_det_b.wav", rb, err));
+  CHECK(wavReadFile(pa, ra, err));
+  CHECK(wavReadFile(pb, rb, err));
   CHECK(ra.samples.size() == rb.samples.size());
   size_t diffs = 0;
   for (size_t i = 0; i < ra.samples.size(); ++i) {
@@ -280,9 +296,27 @@ static void testOfflineDeterminism() {
   CHECK(diffs == 0);  // bit-identical offline render
 }
 
+static void testRestartAndSafety() {
+  Engine e;
+  std::string err;
+  CHECK(e.applyConfig(sineChannelConfig(), err));
+  CHECK(e.start("virtual", 48000, 256, err));
+  CHECK(e.setMonitorMuted(true));
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  // Restarting a running engine must not self-deadlock.
+  CHECK(e.start("virtual", 48000, 256, err));
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  // Monitor mute must be preserved across applyConfig (safety invariant).
+  CHECK(e.applyConfig(sineChannelConfig(), err));
+  MasterRt* m = e.graph().master.load(std::memory_order_acquire);
+  CHECK(m != nullptr && m->monitorMuted.load(std::memory_order_relaxed) == true);
+  e.stop();
+}
+
 int main() {
   testOfflineRender();
   testLiveEngine();
+  testRestartAndSafety();
   testOfflineDeterminism();
   testRtStress();
   std::printf("test_engine: %d/%d checks passed\n", g_total - g_failed, g_total);

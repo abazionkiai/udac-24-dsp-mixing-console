@@ -229,14 +229,18 @@ export function crossoverSpecs(
   slope: SlopeDb,
   sampleRate: number
 ): BiquadSpec[] {
-  const sections = slope === 12 ? 1 : slope === 24 ? 2 : 4;
-  const q = slope === 12 ? 0.5 : Math.SQRT1_2; // LR2 uses Q=0.5; LR4/LR8 cascade Q=1/√2
-  return Array.from({ length: sections }, () => ({
-    kind: edge === "hp" ? ("highpass" as const) : ("lowpass" as const),
-    freq,
-    q,
-    sampleRate,
-  }));
+  const kind = edge === "hp" ? ("highpass" as const) : ("lowpass" as const);
+  // Matches engine/src/routing/console_graph.cpp (lrSpecForSlopeDb):
+  // LR2 (12 dB/oct): 1 section, Q = 0.5
+  // LR4 (24 dB/oct): 2 Butterworth-2 sections, Q = 1/√2
+  // LR8 (48 dB/oct): 2 cascaded Butterworth-4 stages, Q = [0.5412, 1.3066, 0.5412, 1.3066]
+  const qs =
+    slope === 12
+      ? [0.5]
+      : slope === 24
+        ? [Math.SQRT1_2, Math.SQRT1_2]
+        : [0.5411961001, 1.3065629649, 0.5411961001, 1.3065629649];
+  return qs.map((q) => ({ kind, freq, q, sampleRate }));
 }
 
 /** Combined band response (dB) for a crossover band at frequency f */

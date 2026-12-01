@@ -60,6 +60,8 @@ export interface ArcGaugeProps {
   size?: number; // px, default 92
   /** fraction of range above which the arc turns warning color */
   warnAbove?: number;
+  /** fraction of range below which the arc turns warning color (overrides warnAbove) */
+  warnBelow?: number;
   fmt?: (v: number) => string;
   tone?: "green" | "cyan";
 }
@@ -72,6 +74,7 @@ export function ArcGauge({
   label,
   size = 92,
   warnAbove = 0.85,
+  warnBelow,
   fmt,
   tone = "green",
 }: ArcGaugeProps) {
@@ -92,7 +95,7 @@ export function ArcGauge({
     const large = a1 - a0 > 180 ? 1 : 0;
     return `M ${x0} ${y0} A ${rr} ${rr} 0 ${large} 1 ${x1} ${y1}`;
   };
-  const warn = frac > warnAbove;
+  const warn = warnBelow != null ? frac < warnBelow : frac > warnAbove;
   const main = tone === "cyan" ? "var(--sig-cyan)" : "var(--sig-green)";
   const mainGlow = tone === "cyan" ? "var(--sig-cyan-glow)" : "var(--sig-green-glow)";
   const [nx, ny] = pol(endA, r - 3);
@@ -200,9 +203,12 @@ export function Sparkline({
               if (i === 0) ctx.moveTo(x, y);
               else ctx.lineTo(x, y);
             });
-            ctx.strokeStyle = color;
+            const resolvedColor = color.startsWith("var(")
+              ? getComputedStyle(canvas).getPropertyValue(color.slice(4, -1).trim()).trim() || "#3dd68c"
+              : color;
+            ctx.strokeStyle = resolvedColor;
             ctx.lineWidth = 1.2;
-            ctx.shadowColor = color;
+            ctx.shadowColor = resolvedColor;
             ctx.shadowBlur = 4;
             ctx.stroke();
             ctx.shadowBlur = 0;

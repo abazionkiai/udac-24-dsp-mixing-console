@@ -7,7 +7,7 @@ android {
         applicationId "com.udac.remote"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
+        versionCode((System.getenv("UDAC_VERSION_CODE") ?: System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger())
         versionName "1.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -16,22 +16,29 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    def keystoreFilePath = System.getenv("UDAC_KEYSTORE_FILE")
+    def keystorePass = System.getenv("UDAC_KEYSTORE_PASS")
+    def keyAliasName = System.getenv("UDAC_KEY_ALIAS")
+    def keyPass = System.getenv("UDAC_KEY_PASS")
+    def hasReleaseSigning = keystoreFilePath && keystorePass && keyAliasName && keyPass && file(keystoreFilePath).exists()
+
     signingConfigs {
-        // UDAC Remote release signing — keystore committed to this PRIVATE repo
-        // so CI builds real upgradable APKs (same signature across releases).
-        // Keystore: udac-release.keystore · alias: udac-remote · store/key pass: udacremote
-        release {
-            storeFile file('udac-release.keystore')
-            storePassword 'udacremote'
-            keyAlias 'udac-remote'
-            keyPassword 'udacremote'
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(keystoreFilePath)
+                storePassword keystorePass
+                keyAlias keyAliasName
+                keyPassword keyPass
+            }
         }
     }
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.release
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }

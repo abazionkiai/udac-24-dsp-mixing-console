@@ -1,6 +1,10 @@
 """UHAC-24 Sheet 6: DAC output stage - PCM1690 8-ch + balanced line drivers (DSP output -> analog)."""
+from pathlib import Path
 import sys
-sys.path.insert(0, '/home/z/my-project/scripts/schematics')
+_HERE = Path(__file__).resolve().parent
+_OUT = _HERE.parents[1] / 'public' / 'hardware'
+_OUT.mkdir(parents=True, exist_ok=True)
+sys.path.insert(0, str(_HERE))
 import schemdraw
 import schemdraw.elements as elm
 from common import (begin, titleblock, note, rect, flag, net_left, net_right,
@@ -131,6 +135,6 @@ note(d, (0, 2.0), 'Pin names simplified - map to package pins per PCM1690 datash
 note(d, (0, 1.45), 'Anti-thump: AC path + DSP-side fade on stream start/stop.', 7, NOTE_C)
 
 titleblock(d, 'DAC OUTPUT STAGE (PCM1690)', 6, total=8)
-d.save('/home/z/my-project/public/hardware/sheet-06-dac-output.svg')
-d.save('/home/z/my-project/public/hardware/sheet-06-dac-output.png', dpi=110)
+d.save(str(_OUT / 'sheet-06-dac-output.svg'))
+d.save(str(_OUT / 'sheet-06-dac-output.png'), dpi=110)
 print('sheet6 bbox:', d.get_bbox())

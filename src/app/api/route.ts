@@ -21,8 +21,9 @@ export async function GET() {
       time: new Date().toISOString(),
     });
   } catch (e) {
+    console.error("GET /api health check failed:", e);
     return NextResponse.json(
-      { ok: false, service: "udac-api", database: "unavailable", error: String(e) },
+      { ok: false, service: "udac-api", database: "unavailable" },
       { status: 500 }
     );
   }

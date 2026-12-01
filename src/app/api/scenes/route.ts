@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { z } from "zod"
+import { guardApiMutation } from "@/lib/apiGuard"
 import { db } from "@/lib/db"
 import { ensureSeedData } from "@/lib/seed"
 
@@ -18,10 +19,9 @@ const createSceneSchema = z.object({
   description: z.string().max(1000).nullable().optional(),
   data: z
     .unknown()
-    .refine((v) => typeof v === "object" && v !== null, {
-      message: "data must be an object",
+    .refine((v) => typeof v === "object" && v !== null && !Array.isArray(v), {
+      message: "data must be a JSON object",
     }),
-  category: z.enum(["user", "factory"]).optional(),
 })
 
 export async function GET() {
@@ -41,6 +41,8 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const blocked = guardApiMutation(req)
+  if (blocked) return blocked
   try {
     const body: unknown = await req.json().catch(() => null)
     const parsed = createSceneSchema.safeParse(body)
@@ -51,7 +53,7 @@ export async function POST(req: Request) {
       )
     }
 
-    const { name, description, data, category } = parsed.data
+    const { name, description, data } = parsed.data
     const dataObj = data as Record<string, unknown>
     const graphRevision =
       typeof dataObj.graphRevision === "number" ? dataObj.graphRevision : 1
@@ -60,7 +62,7 @@ export async function POST(req: Request) {
       data: {
         name,
         description: description ?? undefined,
-        category: category ?? "user",
+        category: "user",
         data: JSON.stringify(data),
         graphRevision,
       },

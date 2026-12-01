@@ -41,16 +41,21 @@ export function useConsoleSync() {
     socket.on("presence:update", (list: PresenceEntry[]) => setPresence(list ?? []));
     socket.on("activity:pong", (p: { t: number }) => setLatencyMs(Date.now() - p.t));
 
-    socket.on("state:remote", (env: { revision: number; clientId: string; state: SerializedConsole }) => {
-      if (!env || env.clientId === useConsole.getState().clientId) return;
+    const applyIncoming = (env: { revision?: number; clientId?: string; state: SerializedConsole | null }) => {
+      if (!env || !env.state) return;
+      if (env.clientId && env.clientId === useConsole.getState().clientId) return;
+      const rev = typeof env.revision === "number" ? env.revision : 0;
       applyingRemote.current = true;
-      useConsole.getState().remoteApply(env.state, env.revision);
-      // keep local revision above remote so our next edit wins
-      if (useConsole.getState().syncRevision <= env.revision) {
-        useConsole.setState({ syncRevision: env.revision + 1 });
+      useConsole.getState().remoteApply(env.state, rev);
+      if (useConsole.getState().syncRevision <= rev) {
+        useConsole.setState({ syncRevision: rev + 1 });
       }
+      lastSentRev.current = Math.max(lastSentRev.current, rev);
       applyingRemote.current = false;
-    });
+    };
+
+    socket.on("state:current", applyIncoming);
+    socket.on("state:remote", applyIncoming);
 
     const ping = window.setInterval(() => socket.emit("activity:ping"), 5000);
     const flap = window.setInterval(() => {
@@ -76,21 +81,24 @@ export function useConsoleSync() {
         state.crossover !== prev.crossover ||
         state.master !== prev.master ||
         state.outputs !== prev.outputs ||
+        state.intelligence !== prev.intelligence ||
+        state.broadcastDsp !== prev.broadcastDsp ||
         state.activeSceneName !== prev.activeSceneName;
       if (!changed || state.syncRevision <= lastSentRev.current) return;
       const socket = socketRef.current;
       if (!socket || !socket.connected) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        lastSentRev.current = state.syncRevision;
+        const cur = useConsole.getState();
+        lastSentRev.current = cur.syncRevision;
         const cfg: SerializedConsole = {
-          ...useConsole.getState().config(),
-          activeSceneName: useConsole.getState().activeSceneName,
+          ...cur.config(),
+          activeSceneName: cur.activeSceneName,
         };
         socket.emit("state:update", {
-          revision: useConsole.getState().syncRevision,
-          clientId: useConsole.getState().clientId,
-          origin: useConsole.getState().workspace,
+          revision: cur.syncRevision,
+          clientId: cur.clientId,
+          origin: cur.workspace,
           state: cfg,
         });
       }, 180);

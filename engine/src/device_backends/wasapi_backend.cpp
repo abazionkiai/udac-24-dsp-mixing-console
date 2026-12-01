@@ -39,6 +39,9 @@
 #include <thread>
 #include <vector>
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -53,6 +56,7 @@
 #pragma comment(lib, "uuid.lib")
 
 #include "device.h"
+#include "../audio_core/denormal.h"
 
 namespace {
 
@@ -212,6 +216,7 @@ class WasapiShared {
 
  private:
   friend class NotificationClient;
+  friend bool initShared();
   struct Releaser {
     void operator()(IMMDeviceEnumerator* p) const {
       if (p) p->Release();
@@ -271,10 +276,15 @@ class NotificationClient : public IMMNotificationClient {
 // Initialises the shared context on first use (control thread). Returns
 // false only when the enumerator genuinely cannot be created.
 bool initShared() {
+  static std::mutex initMutex;
+  std::lock_guard<std::mutex> lock(initMutex);
   static bool done = false;
   static bool ok = false;
   if (done) return ok;
   done = true;
+  // Keep one MTA reference alive for the process lifetime matching the leaky
+  // WasapiShared singleton so COM interfaces remain valid across control calls.
+  (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   WasapiShared& s = WasapiShared::instance();
   IMMDeviceEnumerator* e = nullptr;
   const HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
@@ -301,7 +311,10 @@ enum class Mode { Render, Capture, Loopback };
 
 class WasapiDevice : public IDevice {
  public:
-  ~WasapiDevice() override { stop(); }
+  ~WasapiDevice() override {
+    stop();
+    releaseCom();
+  }
 
   const StreamInfo& info() const override { return info_; }
 
@@ -311,10 +324,18 @@ class WasapiDevice : public IDevice {
     stopFlag_.store(false, std::memory_order_release);
     {
       std::lock_guard<std::mutex> lock(clientMutex_);
+      if (mode_ == Mode::Render && render_ && bufferFrames_ > 0) {
+        // Pre-fill the render buffer with silence before Start() per MSDN
+        // WASAPI contract so the first buffer isn't garbage or an instant xrun.
+        BYTE* data = nullptr;
+        if (SUCCEEDED(render_->GetBuffer(bufferFrames_, &data))) {
+          render_->ReleaseBuffer(bufferFrames_, AUDCLNT_BUFFERFLAGS_SILENT);
+        }
+      }
       if (audioClient_) {
         const HRESULT hr = audioClient_->Start();
         if (FAILED(hr)) {
-          stop();
+          running_.store(false, std::memory_order_release);
           err = hrMessage(hr, "IAudioClient::Start");
           return false;
         }
@@ -325,13 +346,20 @@ class WasapiDevice : public IDevice {
   }
 
   void stop() override {
-    if (!running_.exchange(false)) return;
+    const bool wasRunning = running_.exchange(false);
     stopFlag_.store(true, std::memory_order_release);
     if (event_) SetEvent(event_);
     if (thread_.joinable()) thread_.join();
+    if (wasRunning) {
+      std::lock_guard<std::mutex> lock(clientMutex_);
+      if (audioClient_) audioClient_->Stop();
+    }
+    releaseCom();
+  }
+
+  void releaseCom() {
     std::lock_guard<std::mutex> lock(clientMutex_);
     if (audioClient_) {
-      audioClient_->Stop();
       audioClient_->Release();
       audioClient_ = nullptr;
     }
@@ -409,7 +437,10 @@ class WasapiDevice : public IDevice {
         if (bps == 4 && fmtFloat_) {
           std::memcpy(p, &s, 4);
         } else if (bps == 4) {
-          const auto raw = static_cast<int32_t>(clamped * 2147483647.0f);
+          const double scaled = static_cast<double>(clamped) * 2147483647.0;
+          const auto raw = static_cast<int32_t>(
+              scaled < -2147483648.0 ? -2147483648.0
+                                     : (scaled > 2147483647.0 ? 2147483647.0 : scaled));
           std::memcpy(p, &raw, 4);
         } else if (bps == 3) {
           const auto raw = static_cast<int32_t>(clamped * 8388607.0f);
@@ -503,8 +534,8 @@ std::unique_ptr<WasapiDevice> WasapiDevice::open(const std::string& deviceId, Mo
   IAudioClient* client = nullptr;
   hr = endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
                           reinterpret_cast<void**>(&client));
-  endpoint->Release();
   if (FAILED(hr) || !client) {
+    endpoint->Release();
     err = hrMessage(hr, "IMMDevice::Activate");
     return nullptr;
   }
@@ -521,6 +552,7 @@ std::unique_ptr<WasapiDevice> WasapiDevice::open(const std::string& deviceId, Mo
     if (FAILED(hr) || !mix) {
       if (mix) CoTaskMemFree(mix);
       client->Release();
+      endpoint->Release();
       err = hrMessage(hr, "GetMixFormat");
       return nullptr;
     }
@@ -532,7 +564,11 @@ std::unique_ptr<WasapiDevice> WasapiDevice::open(const std::string& deviceId, Mo
       WAVEFORMATEXTENSIBLE want = makeFloatExt(cfg.sampleRate, mix->nChannels);
       WAVEFORMATEX* alt = nullptr;
       hr = client->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, &want.Format, &alt);
-      if (hr == S_OK && alt) {
+      if (hr == S_OK) {
+        dev->ext_ = want;
+        chosen = &dev->ext_.Format;
+        if (alt) CoTaskMemFree(alt);
+      } else if (hr == S_FALSE && alt) {
         CoTaskMemFree(mix);
         mix = alt;
         chosen = mix;
@@ -557,8 +593,15 @@ std::unique_ptr<WasapiDevice> WasapiDevice::open(const std::string& deviceId, Mo
         dev->ext_ = want;
         chosen = &dev->ext_.Format;
       } else if (hr == S_FALSE && alt) {
-        // Closest match the driver supports — adopt it.
-        std::memcpy(&dev->ext_, alt, sizeof(WAVEFORMATEXTENSIBLE));
+        // Closest match the driver supports — adopt it without reading past
+        // a plain 18-byte WAVEFORMATEX.
+        const size_t copyBytes =
+            (alt->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+             alt->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX))
+                ? sizeof(WAVEFORMATEXTENSIBLE)
+                : sizeof(WAVEFORMATEX);
+        std::memset(&dev->ext_, 0, sizeof(dev->ext_));
+        std::memcpy(&dev->ext_, alt, copyBytes);
         chosen = &dev->ext_.Format;
         CoTaskMemFree(alt);
       } else if (alt) {
@@ -567,6 +610,7 @@ std::unique_ptr<WasapiDevice> WasapiDevice::open(const std::string& deviceId, Mo
     }
     if (!chosen) {
       client->Release();
+      endpoint->Release();
       err = hrMessage(hr, "IsFormatSupported(exclusive)");
       return nullptr;
     }
@@ -577,35 +621,38 @@ std::unique_ptr<WasapiDevice> WasapiDevice::open(const std::string& deviceId, Mo
   const REFERENCE_TIME hnsDuration = static_cast<REFERENCE_TIME>(
       2.0 * (cfg.bufferFrames ? cfg.bufferFrames : 256) * 10000000.0 / static_cast<double>(rate));
 
-  const AUDCLNT_SHAREFLAGS share =
+  const AUDCLNT_SHAREMODE share =
       exclusive ? AUDCLNT_SHAREMODE_EXCLUSIVE : AUDCLNT_SHAREMODE_SHARED;
   // Loopback clients cannot use event-driven buffering (documented WASAPI
   // constraint); they poll at the stream period instead.
-  AUDCLNT_STREAMFLAGS flags = 0;
+  DWORD flags = 0;
   if (mode != Mode::Loopback) flags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
   if (mode == Mode::Loopback) flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
   if (mode == Mode::Render && !exclusive)
     flags |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
   hr = client->Initialize(share, flags, hnsDuration, exclusive ? hnsDuration : 0, chosen, nullptr);
-  // Documented exclusive-mode alignment procedure: retry once with a
-  // device-period-aligned buffer size.
+  // Documented exclusive-mode alignment procedure (MSDN): query the aligned
+  // buffer size, release the failed IAudioClient, re-activate a fresh one,
+  // and initialize with the aligned duration.
   if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED && exclusive) {
-    REFERENCE_TIME hnsMin = 0;
-    if (SUCCEEDED(client->GetDevicePeriod(nullptr, &hnsMin)) && hnsMin > 0) {
-      const UINT32 perFrames =
-          static_cast<UINT32>((hnsMin * static_cast<REFERENCE_TIME>(rate)) / 10000000);
-      UINT32 frames = static_cast<UINT32>(
-          (hnsDuration * static_cast<REFERENCE_TIME>(rate)) / 10000000);
-      if (perFrames > 0) frames = ((frames + perFrames - 1) / perFrames) * perFrames;
+    UINT32 alignedFrames = 0;
+    if (SUCCEEDED(client->GetBufferSize(&alignedFrames)) && alignedFrames > 0) {
       const REFERENCE_TIME aligned = static_cast<REFERENCE_TIME>(
-          (static_cast<REFERENCE_TIME>(frames) * 10000000) / static_cast<REFERENCE_TIME>(rate));
-      hr = client->Initialize(share, flags, aligned, aligned, chosen, nullptr);
+          (static_cast<double>(alignedFrames) * 10000000.0 / static_cast<double>(rate)) + 0.5);
+      client->Release();
+      client = nullptr;
+      hr = endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                              reinterpret_cast<void**>(&client));
+      if (SUCCEEDED(hr) && client) {
+        hr = client->Initialize(share, flags, aligned, aligned, chosen, nullptr);
+      }
     }
   }
-  if (FAILED(hr)) {
+  endpoint->Release();
+  if (FAILED(hr) || !client) {
     if (mix) CoTaskMemFree(mix);
-    client->Release();
+    if (client) client->Release();
     err = hrMessage(hr, "IAudioClient::Initialize");
     return nullptr;
   }
@@ -694,6 +741,9 @@ std::unique_ptr<WasapiDevice> WasapiDevice::open(const std::string& deviceId, Mo
 }
 
 void WasapiDevice::run() {
+  ComApartment com;
+  (void)com;
+  udac::enableFtzDaz();
   // MMCSS scheduling: "Pro Audio" is the documented profile for pro-audio
   // threads. Best-effort — if the profile is unavailable we still run.
   DWORD taskIndex = 0;
@@ -714,13 +764,16 @@ void WasapiDevice::runEventDriven() {
     if (stopFlag_.load(std::memory_order_relaxed)) break;
     if (wr != WAIT_OBJECT_0) continue;  // spurious/timeout: next event carries data
     if (mode_ == Mode::Render) {
-      UINT32 padding = 0;
-      const HRESULT hr = audioClient_->GetCurrentPadding(&padding);
-      if (FAILED(hr)) {
-        fail(hr, "GetCurrentPadding");
-        break;
+      UINT32 toWrite = bufferFrames_;
+      if (!exclusive_) {
+        UINT32 padding = 0;
+        const HRESULT hr = audioClient_->GetCurrentPadding(&padding);
+        if (FAILED(hr)) {
+          fail(hr, "GetCurrentPadding");
+          break;
+        }
+        toWrite = bufferFrames_ > padding ? bufferFrames_ - padding : 0;
       }
-      const UINT32 toWrite = bufferFrames_ > padding ? bufferFrames_ - padding : 0;
       if (toWrite > 0) renderPass(toWrite);
     } else {
       capturePass(false);
@@ -751,12 +804,12 @@ void WasapiDevice::renderPass(UINT32 frames) {
   }
   if (static_cast<size_t>(frames) > planeFloats_) {
     // Defensive: cannot happen — the device never exceeds its buffer size.
-    render_->ReleaseBuffer(0);
+    render_->ReleaseBuffer(0, 0);
     return;
   }
   cb_(nullptr, outPlanes_.data(), frames);
   interleave(data, frames);
-  render_->ReleaseBuffer(frames);
+  render_->ReleaseBuffer(frames, 0);
 }
 
 void WasapiDevice::capturePass(bool keepCadence) {
@@ -782,7 +835,7 @@ void WasapiDevice::capturePass(bool keepCadence) {
     }
     if (packetFrames > 0) {
       if (static_cast<size_t>(packetFrames) <= planeFloats_) {
-        if (flags & AUDCLNT_BUFFER_FLAGS_SILENT) {
+        if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
           for (WORD c = 0; c < fmtChannels_; ++c)
             std::memset(inPlanes_[c], 0, static_cast<size_t>(packetFrames) * sizeof(float));
         } else {
@@ -931,8 +984,13 @@ class WasapiBackend : public IDeviceBackend {
         err = "wasapi: endpoint not found";
         return nullptr;
       }
-      ENDPOINT_DATA_FLOW flow = eRender;
-      dev->GetDataFlow(&flow);
+      EDataFlow flow = eRender;
+      IMMEndpoint* ep = nullptr;
+      if (SUCCEEDED(dev->QueryInterface(__uuidof(IMMEndpoint), reinterpret_cast<void**>(&ep))) &&
+          ep) {
+        ep->GetDataFlow(&flow);
+        ep->Release();
+      }
       dev->Release();
       mode = flow == eCapture ? Mode::Capture : Mode::Render;
     } else {

@@ -7,7 +7,6 @@
  */
 import { useEffect, useState } from "react";
 import { Cpu, HardDrive, RefreshCw, Speaker, Usb, VolumeX } from "lucide-react";
-import { getEngine } from "@/lib/engine/client";
 import { useConsole } from "@/store/consoleStore";
 import { useEngineStats } from "@/components/console/hooks/useEngineStats";
 import { LED } from "@/components/console/controls";
@@ -234,7 +233,7 @@ export default function DevicesWorkspace() {
           </p>
           <p className="text-[8.5px] text-[var(--console-text-faint)] leading-relaxed">
             <span className="text-[var(--sig-warn)]">Why you hear yourself (loopback):</span> the monitor bus
-            plays every assigned, unmuted channel — even with a single input — because a console's job is
+            plays every assigned, unmuted channel — even with a single input — because a console&apos;s job is
             IN → PROCESS → OUT. Browsers have no zero-latency hardware bypass, so a mic monitored on open
             speakers returns as a delayed copy (echo) and rings into feedback past gain-before-ring.
             Route the monitor to <span className="text-[var(--console-amber)]">headphones</span> or engage

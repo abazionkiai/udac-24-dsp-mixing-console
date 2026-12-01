@@ -1,6 +1,10 @@
 """UHAC-24 Sheet 8: Control MCU, relay drive chain, front panel + grounding map."""
+from pathlib import Path
 import sys
-sys.path.insert(0, '/home/z/my-project/scripts/schematics')
+_HERE = Path(__file__).resolve().parent
+_OUT = _HERE.parents[1] / 'public' / 'hardware'
+_OUT.mkdir(parents=True, exist_ok=True)
+sys.path.insert(0, str(_HERE))
 import schemdraw
 import schemdraw.elements as elm
 from common import (begin, titleblock, note, rect, flag, net_left, net_right,
@@ -145,6 +149,6 @@ note(d, (0, 2.95), '8) calibrate: phantom resistors matched 0.1%, offset trim,',
 note(d, (0, 2.4), 'CMRR + EIN check (target: idle EIN <= -125 dBu, ch noise <= -105 dBFS)', 7, NOTE_C)
 
 titleblock(d, 'CONTROL + GROUNDING', 8, total=8)
-d.save('/home/z/my-project/public/hardware/sheet-08-control-ground.svg')
-d.save('/home/z/my-project/public/hardware/sheet-08-control-ground.png', dpi=110)
+d.save(str(_OUT / 'sheet-08-control-ground.svg'))
+d.save(str(_OUT / 'sheet-08-control-ground.png'), dpi=110)
 print('sheet8 bbox:', d.get_bbox())

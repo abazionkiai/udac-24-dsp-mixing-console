@@ -52,6 +52,7 @@ class LoudnessMeter {
   double acc_[4][2] = {{0}};   // four overlapping 400 ms accumulators
   uint64_t hopSamples_ = 0;
   uint32_t hopIdx_ = 0;
+  uint32_t hopsCompleted_ = 0;
   uint64_t hopTarget_ = 4800;   // 100 ms
   uint64_t blockTarget_ = 19200;  // 400 ms
   SpscRing<double> blocks_;     // finished block powers (audio -> reader)
@@ -66,14 +67,18 @@ class LoudnessReader {
   void reset();
   // Feed one block power (already drained from the meter).
   void pushBlock(double z);
-  double momentaryLufs() const { return momentary_; }
-  double shortTermLufs() const { return shortTerm_; }
-  double integratedLufs() const { return integrated_; }
+  double momentaryLufs() const { return momentary_.load(std::memory_order_relaxed); }
+  double shortTermLufs() const { return shortTerm_.load(std::memory_order_relaxed); }
+  double integratedLufs() const { return integrated_.load(std::memory_order_relaxed); }
 
  private:
-  std::vector<double> history_;  // bounded ring of block LUFS
+  struct BlockEntry {
+    double lufs = -120.0;
+    double power = 0.0;
+  };
+  std::vector<BlockEntry> history_;  // bounded ring of block LUFS + linear power
   size_t histPos_ = 0, histCount_ = 0;
-  double momentary_ = -120.0, shortTerm_ = -120.0, integrated_ = -120.0;
+  std::atomic<double> momentary_{-120.0}, shortTerm_{-120.0}, integrated_{-120.0};
   static constexpr size_t kMaxHistory = 36000;  // 1 h of 100 ms blocks
 };
 

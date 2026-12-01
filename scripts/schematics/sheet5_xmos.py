@@ -1,6 +1,10 @@
 """UHAC-24 Sheet 5: XMOS XU216 UAC2 USB bridge."""
+from pathlib import Path
 import sys
-sys.path.insert(0, '/home/z/my-project/scripts/schematics')
+_HERE = Path(__file__).resolve().parent
+_OUT = _HERE.parents[1] / 'public' / 'hardware'
+_OUT.mkdir(parents=True, exist_ok=True)
+sys.path.insert(0, str(_HERE))
 import schemdraw
 import schemdraw.elements as elm
 from common import (begin, titleblock, note, rect, flag, net_left, net_right,
@@ -139,6 +143,6 @@ note(d, (0, 3.15), 'Full pin-level schematic: follow XMOS XCORE-200 USB referenc
 note(d, (0, 2.6), 'manual + XU216 datasheet (this sheet defines system integration).', 7, NOTE_C)
 
 titleblock(d, 'USB BRIDGE (XMOS XU216)', 5, total=8)
-d.save('/home/z/my-project/public/hardware/sheet-05-usb-bridge.svg')
-d.save('/home/z/my-project/public/hardware/sheet-05-usb-bridge.png', dpi=110)
+d.save(str(_OUT / 'sheet-05-usb-bridge.svg'))
+d.save(str(_OUT / 'sheet-05-usb-bridge.png'), dpi=110)
 print('sheet5 bbox:', d.get_bbox())

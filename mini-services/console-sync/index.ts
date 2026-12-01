@@ -19,9 +19,11 @@ import { Server } from 'socket.io'
 // Constants
 // ---------------------------------------------------------------------------
 
-const PORT = 3030
+const PORT = Number(process.env.CONSOLE_SYNC_PORT) || 3030
+const HOST = process.env.CONSOLE_SYNC_HOST || '127.0.0.1'
 const ENGINE_LOG_CAPACITY = 200
 const DEFAULT_WORKSPACE = 'default'
+const MAX_REVISION_JUMP = 10_000
 
 // ---------------------------------------------------------------------------
 // Types
@@ -125,14 +127,18 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isConsoleStateEnvelope = (value: unknown): value is ConsoleStateEnvelope =>
   isRecord(value) &&
   typeof value.revision === 'number' &&
-  Number.isFinite(value.revision) &&
+  Number.isSafeInteger(value.revision) &&
+  value.revision > 0 &&
   typeof value.clientId === 'string' &&
-  (value.origin === undefined || typeof value.origin === 'string') &&
+  value.clientId.length > 0 &&
+  value.clientId.length <= 64 &&
+  (value.origin === undefined || (typeof value.origin === 'string' && value.origin.length <= 64)) &&
   typeof value.state === 'object' &&
-  value.state !== null
+  value.state !== null &&
+  !Array.isArray(value.state)
 
 const isWorkspaceFocusPayload = (value: unknown): value is { workspace: string } =>
-  isRecord(value) && typeof value.workspace === 'string' && value.workspace.length > 0
+  isRecord(value) && typeof value.workspace === 'string' && value.workspace.length > 0 && value.workspace.length <= 64
 
 const ENGINE_LOG_LEVELS: ReadonlySet<string> = new Set<string>(['info', 'warn', 'error'])
 
@@ -141,7 +147,9 @@ const isEngineLogEntry = (value: unknown): value is EngineLogEntry =>
   typeof value.level === 'string' &&
   ENGINE_LOG_LEVELS.has(value.level) &&
   typeof value.source === 'string' &&
+  value.source.length <= 64 &&
   typeof value.message === 'string' &&
+  value.message.length <= 512 &&
   typeof value.ts === 'number' &&
   Number.isFinite(value.ts)
 
@@ -167,11 +175,24 @@ const presenceList = (): PresenceInfo[] =>
 
 const httpServer = createServer()
 
+const isAllowedOrigin = (origin: string | undefined): boolean => {
+  if (!origin) return true // native/CLI clients (e.g. smoke tests)
+  const extra = process.env.CONSOLE_SYNC_ALLOWED_ORIGIN
+  if (extra && origin === extra) return true
+  try {
+    const u = new URL(origin)
+    return u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '::1' || u.hostname === '[::1]'
+  } catch {
+    return false
+  }
+}
+
 const io = new Server(httpServer, {
   // DO NOT change the path, it is used by Caddy to forward the request to the correct port
   path: '/',
+  maxHttpBufferSize: 512_000,
   cors: {
-    origin: '*',
+    origin: (origin, callback) => callback(null, isAllowedOrigin(origin)),
     methods: ['GET', 'POST'],
   },
   pingTimeout: 60000,
@@ -240,6 +261,13 @@ io.on('connection', (socket) => {
       )
       return
     }
+    if (payload.revision > storedRevision() + MAX_REVISION_JUMP) {
+      log(
+        `state:update r${payload.revision} from ${payload.clientId} rejected — ` +
+          `revision jump exceeds cap (${MAX_REVISION_JUMP})`,
+      )
+      return
+    }
     // keep only the latest envelope
     latestEnvelope = payload
     // everyone except the sender — the sender is the source of truth for its own edit
@@ -299,10 +327,10 @@ io.on('connection', (socket) => {
 // Bootstrap + graceful shutdown
 // ---------------------------------------------------------------------------
 
-httpServer.listen(PORT, () => {
+httpServer.listen(PORT, HOST, () => {
   log(
-    `listening on http://localhost:${PORT} — socket.io at path '/', ` +
-      `health at http://localhost:${PORT}/health`,
+    `listening on http://${HOST}:${PORT} — socket.io at path '/', ` +
+      `health at http://${HOST}:${PORT}/health`,
   )
 })
 

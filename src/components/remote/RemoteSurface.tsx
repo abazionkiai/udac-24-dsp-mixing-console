@@ -221,8 +221,15 @@ function TouchSlider({
         onKeyDown={(e) => {
           if (disabled) return;
           const step = (max - min) / 50;
-          if (e.key === "ArrowRight" || e.key === "ArrowUp") emit(Math.min(max, shown + step), true);
-          if (e.key === "ArrowLeft" || e.key === "ArrowDown") emit(Math.max(min, shown - step), true);
+          if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+            e.preventDefault();
+            emit(Math.min(max, shown + step), true);
+            setLiveVal(null);
+          } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+            e.preventDefault();
+            emit(Math.max(min, shown - step), true);
+            setLiveVal(null);
+          }
         }}
         className="relative h-12 flex items-center cursor-pointer"
       >
@@ -319,8 +326,15 @@ function BigFader({
         }}
         onKeyDown={(e) => {
           if (disabled) return;
-          if (e.key === "ArrowUp") emit(Math.min(max, shown + 0.5), true);
-          if (e.key === "ArrowDown") emit(Math.max(min, shown - 0.5), true);
+          if (e.key === "ArrowUp") {
+            e.preventDefault();
+            emit(Math.min(max, shown + 0.5), true);
+            setLiveVal(null);
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            emit(Math.max(min, shown - 0.5), true);
+            setLiveVal(null);
+          }
         }}
         className="relative w-14 rounded-lg border cursor-pointer"
         style={{ height: H, borderColor: "var(--console-border)", background: "linear-gradient(180deg, #131a24 0%, #0e131b 100%)", opacity: disabled ? 0.5 : 1 }}

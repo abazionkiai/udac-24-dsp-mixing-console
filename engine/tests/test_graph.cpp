@@ -1,5 +1,6 @@
 // Graph validation, signal trace, and console-graph integration checks.
 #include <cstdio>
+#include <filesystem>
 
 #include "../src/engine/engine.h"
 #include "../src/routing/console_graph.h"
@@ -88,9 +89,11 @@ static void testCapacity() {
   CHECK(c2.outputs.size() == 32);
   Engine e;
   CHECK(e.applyConfig(j, err));
-  CHECK(e.offlineRender(0.2, "/tmp/udac_capacity.wav", err));
+  const std::string capPath =
+      (std::filesystem::temp_directory_path() / "udac_capacity.wav").string();
+  CHECK(e.offlineRender(0.2, capPath, err));
   WavData rd;
-  CHECK(wavReadFile("/tmp/udac_capacity.wav", rd, err));
+  CHECK(wavReadFile(capPath, rd, err));
   CHECK(rd.frames() >= 9600);
 }
 

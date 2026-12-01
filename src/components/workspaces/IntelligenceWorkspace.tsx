@@ -1074,9 +1074,11 @@ function LevelTrace({ targetDb }: { targetDb: number }) {
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           const w = canvas.clientWidth;
           const h = canvas.clientHeight;
-          if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-            canvas.width = w * dpr;
-            canvas.height = h * dpr;
+          const pw = Math.round(w * dpr);
+          const ph = Math.round(h * dpr);
+          if (canvas.width !== pw || canvas.height !== ph) {
+            canvas.width = pw;
+            canvas.height = ph;
           }
           ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx2d.fillStyle = "#0b0d11";
@@ -1216,8 +1218,12 @@ function GuardBars({ maxCut }: { maxCut: number }) {
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           const w = canvas.clientWidth;
           const h = canvas.clientHeight;
-          canvas.width = w * dpr;
-          canvas.height = h * dpr;
+          const pw = Math.round(w * dpr);
+          const ph = Math.round(h * dpr);
+          if (canvas.width !== pw || canvas.height !== ph) {
+            canvas.width = pw;
+            canvas.height = ph;
+          }
           ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx2d.fillStyle = "#0b0d11";
           ctx2d.fillRect(0, 0, w, h);

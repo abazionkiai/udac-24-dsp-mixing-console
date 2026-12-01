@@ -10,7 +10,7 @@ import { Activity } from "lucide-react";
 import { getEngine } from "@/lib/engine/client";
 import { dbToGain } from "@/lib/engine/display";
 import { useConsole } from "@/store/consoleStore";
-import { Knob, LevelMeter, IlluminatedButton, LED } from "@/components/console/controls";
+import { Knob, LevelMeter, LED } from "@/components/console/controls";
 import { Pill } from "@/components/console/rack";
 
 export default function DynamicsWorkspace() {
@@ -83,7 +83,7 @@ export default function DynamicsWorkspace() {
               <Knob label="MAKEUP" unit="dB" value={ch.comp.makeup} min={0} max={24} defaultValue={0} bypassed={!ch.compOn} onChange={(v) => useConsole.getState().updateChannelComp(ch.id, { makeup: v })} fmt={(v) => `+${v.toFixed(1)}`} />
             </div>
             <p className="text-[8.5px] text-[var(--console-text-faint)] leading-relaxed border-t border-[var(--console-border)] pt-3">
-              Detection follows the native engine's compressor (peak detector, RMS-ish ballistics).
+              Detection follows the native engine&apos;s compressor (peak detector, RMS-ish ballistics).
               The transfer curve is computed from the exact threshold / ratio / knee settings.
             </p>
           </div>
@@ -148,8 +148,12 @@ function TransferCurve({ chId }: { chId: string }) {
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           const w = canvas.clientWidth;
           const h = canvas.clientHeight;
-          canvas.width = w * dpr;
-          canvas.height = h * dpr;
+          const pw = Math.round(w * dpr);
+          const ph = Math.round(h * dpr);
+          if (canvas.width !== pw || canvas.height !== ph) {
+            canvas.width = pw;
+            canvas.height = ph;
+          }
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.fillStyle = "#0b0d11";
           ctx.fillRect(0, 0, w, h);

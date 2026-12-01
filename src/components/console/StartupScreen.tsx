@@ -56,11 +56,15 @@ export default function StartupScreen({
   const [step, setStep] = useState(0);
   const [phase, setPhase] = useState<"show" | "fade" | "gone">("show");
 
-  // live readiness (prop → ref, so the boot effect can stay run-once)
+  // live readiness & callback refs so the boot sequence runs once per mode
   const readyRef = useRef(surfaceReady);
+  const onGoneRef = useRef(onGone);
   useEffect(() => {
     readyRef.current = surfaceReady;
   }, [surfaceReady]);
+  useEffect(() => {
+    onGoneRef.current = onGone;
+  }, [onGone]);
 
   useEffect(() => {
     if (mode !== "boot") return;
@@ -82,7 +86,7 @@ export default function StartupScreen({
       timers.push(
         window.setTimeout(() => {
           setPhase("gone");
-          onGone?.();
+          onGoneRef.current?.();
         }, wait + FADE_MS),
       );
     };
@@ -105,8 +109,8 @@ export default function StartupScreen({
         window.clearInterval(t);
       }
     };
-    // run once — readiness tracked through the ref above
-  }, []);
+    // readiness & onGone tracked via refs above
+  }, [mode]);
 
   if (mode === "boot" && phase === "gone") return null;
 

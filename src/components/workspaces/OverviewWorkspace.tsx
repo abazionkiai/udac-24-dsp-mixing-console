@@ -27,7 +27,7 @@ import { geqResponseDb, GEQ_BAND_FREQS } from "@/lib/engine/geqDisplay";
 import { cascadeMagnitudeDb, freqLabel } from "@/lib/engine/display";
 import { useConsole } from "@/store/consoleStore";
 import { useEngineStats } from "@/components/console/hooks/useEngineStats";
-import { MeterBridge, LED } from "@/components/console/controls";
+import { MeterBridge } from "@/components/console/controls";
 import { Pill, ArcGauge, Sparkline, LcdNumber, RackModule, SegBar } from "@/components/console/rack";
 import UniversalPreamp from "@/components/console/UniversalPreamp";
 import ChannelOutput from "@/components/console/ChannelOutput";
@@ -463,7 +463,7 @@ export default function OverviewWorkspace() {
                     LIMITER {master.limiterOn ? `${master.limiterCeiling} dB` : "BYP"} · OUT {fmtDb(master.outGain)} dB
                   </span>
                   <span className="console-num text-[7.5px] text-[var(--console-text-faint)] leading-snug text-center">
-                    Monitor feed follows the engine's monitor path — route it in OUTPUTS.
+                    Monitor feed follows the engine&apos;s monitor path — route it in OUTPUTS.
                   </span>
                 </div>
               </RackModule>
@@ -534,7 +534,7 @@ export default function OverviewWorkspace() {
                 unit="%"
                 label="STABILITY"
                 size={84}
-                warnAbove={0.5}
+                warnBelow={engineStarted ? 0.9 : 0}
                 fmt={(v) => (v <= 0 ? "—" : v.toFixed(1))}
               />
               <div className="flex-1 space-y-1 console-num text-[8px]">
@@ -732,9 +732,11 @@ function AgcTrend({ chId, targetDb }: { chId: string; targetDb: number }) {
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           const w = canvas.clientWidth;
           const h = canvas.clientHeight;
-          if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-            canvas.width = w * dpr;
-            canvas.height = h * dpr;
+          const pw = Math.round(w * dpr);
+          const ph = Math.round(h * dpr);
+          if (canvas.width !== pw || canvas.height !== ph) {
+            canvas.width = pw;
+            canvas.height = ph;
           }
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, w, h);
@@ -817,9 +819,11 @@ function GuardField() {
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           const w = canvas.clientWidth;
           const h = canvas.clientHeight;
-          if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-            canvas.width = w * dpr;
-            canvas.height = h * dpr;
+          const pw = Math.round(w * dpr);
+          const ph = Math.round(h * dpr);
+          if (canvas.width !== pw || canvas.height !== ph) {
+            canvas.width = pw;
+            canvas.height = ph;
           }
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, w, h);
@@ -1031,9 +1035,11 @@ function EqThumb({ chId }: { chId: string }) {
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           const w = canvas.clientWidth;
           const h = canvas.clientHeight;
-          if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-            canvas.width = w * dpr;
-            canvas.height = h * dpr;
+          const pw = Math.round(w * dpr);
+          const ph = Math.round(h * dpr);
+          if (canvas.width !== pw || canvas.height !== ph) {
+            canvas.width = pw;
+            canvas.height = ph;
           }
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, w, h);
@@ -1125,9 +1131,11 @@ function CompThumb({ chId }: { chId: string }) {
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           const w = canvas.clientWidth;
           const h = canvas.clientHeight;
-          if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-            canvas.width = w * dpr;
-            canvas.height = h * dpr;
+          const pw = Math.round(w * dpr);
+          const ph = Math.round(h * dpr);
+          if (canvas.width !== pw || canvas.height !== ph) {
+            canvas.width = pw;
+            canvas.height = ph;
           }
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, w, h);

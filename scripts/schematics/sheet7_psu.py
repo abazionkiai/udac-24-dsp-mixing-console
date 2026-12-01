@@ -1,6 +1,10 @@
 """UHAC-24 Sheet 7: Linear power supply + phantom."""
+from pathlib import Path
 import sys
-sys.path.insert(0, '/home/z/my-project/scripts/schematics')
+_HERE = Path(__file__).resolve().parent
+_OUT = _HERE.parents[1] / 'public' / 'hardware'
+_OUT.mkdir(parents=True, exist_ok=True)
+sys.path.insert(0, str(_HERE))
 import schemdraw
 import schemdraw.elements as elm
 from common import (begin, titleblock, note, rect, flag, net_left, net_right,
@@ -256,6 +260,6 @@ note(d, (0, 2.4), 'Transformer: 2x16V 0.8A, 2x9V 0.7A, 1x40V 0.3A (60VA class).'
 note(d, (0, 1.85), 'Heatsinks: U3/U4 (7805) ~5W each; LM317/337 ~2W each.', 7, NOTE_C)
 
 titleblock(d, 'POWER SUPPLY', 7, total=8)
-d.save('/home/z/my-project/public/hardware/sheet-07-power-supply.svg')
-d.save('/home/z/my-project/public/hardware/sheet-07-power-supply.png', dpi=110)
+d.save(str(_OUT / 'sheet-07-power-supply.svg'))
+d.save(str(_OUT / 'sheet-07-power-supply.png'), dpi=110)
 print('sheet7 bbox:', d.get_bbox())

@@ -4,7 +4,7 @@
  * Save / recall / delete / export / import full console configurations,
  * plus session autosave.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Download, Lock, RefreshCw, Save, Trash2, Upload } from "lucide-react";
 import { useConsole, type SerializedConsole } from "@/store/consoleStore";
 import { IlluminatedButton } from "@/components/console/controls";
@@ -37,8 +37,19 @@ export default function ScenesWorkspace() {
   }, []);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    let active = true;
+    fetch("/api/scenes")
+      .then((r) => r.json())
+      .then((d: { scenes?: SceneDto[] }) => {
+        if (active) setScenes(d.scenes ?? []);
+      })
+      .catch(() => {
+        /* offline */
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const saveScene = async () => {
     if (!sceneName.trim()) return;

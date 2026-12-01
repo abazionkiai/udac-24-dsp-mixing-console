@@ -6,20 +6,21 @@ namespace udac {
 
 namespace {
 
+double besselI0(double z) {
+  double sum = 1.0;
+  double term = 1.0;
+  const double hz = z * 0.5;
+  for (int k = 1; k < 12; ++k) {
+    term *= (hz * hz) / static_cast<double>(k * k);
+    sum += term;
+  }
+  return sum;
+}
+
 double kaiserWindow(double n, double center, double len, double beta) {
   const double r = (n - center) / (len / 2.0);
   if (std::fabs(r) >= 1.0) return 0.0;
-  // Approximate I0(beta) ratio with a polynomial-free series (few terms).
-  const double x = 1.0 - r * r;
-  const double i0x = 1.0 + (x * beta * beta / 4.0) * (1.0 + (x * beta * beta / 4.0) / 4.0);
-  double i0b = 1.0;
-  double term = 1.0;
-  const double hb = beta / 2.0;
-  for (int k = 1; k < 8; ++k) {
-    term *= (hb * hb) / static_cast<double>(k * k);
-    i0b += term;
-  }
-  return i0x / i0b;
+  return besselI0(beta * std::sqrt(1.0 - r * r)) / besselI0(beta);
 }
 
 }  // namespace

@@ -50,9 +50,9 @@ class SpscRing {
   }
 
   size_t used() const {
-    const size_t h = head_.load(std::memory_order_acquire);
     const size_t t = tail_.load(std::memory_order_acquire);
-    return h - t;
+    const size_t h = head_.load(std::memory_order_acquire);
+    return h >= t ? (h - t) : 0;
   }
 
   void clearForProducer() {
@@ -112,7 +112,9 @@ class SpscFloatRing {
   }
 
   size_t used() const {
-    return head_.load(std::memory_order_acquire) - tail_.load(std::memory_order_acquire);
+    const size_t t = tail_.load(std::memory_order_acquire);
+    const size_t h = head_.load(std::memory_order_acquire);
+    return h >= t ? (h - t) : 0;
   }
 
  private:

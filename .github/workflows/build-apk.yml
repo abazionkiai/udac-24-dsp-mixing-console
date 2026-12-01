@@ -7,15 +7,11 @@ name: build-apk
 # build — Capacitor syncs the launcher into the Android assets and Gradle
 # assembles the app.
 #
-# Outputs on every run (Actions artifacts):
-#   UDAC-Remote-<version>-release.apk — properly SIGNED (udac-release.keystore,
-#                                       committed to this private repo) —
-#                                       installs over previous versions
-#   UDAC-Remote-<version>-debug.apk    — debug-signed fallback
-#
-# Pushing a tag (v*) publishes a GitHub RELEASE with both APKs attached —
-# the one-click install path: open the Releases page on the phone,
-# tap the APK, allow "install unknown apps" once, done.
+# Outputs:
+#   UDAC-Remote-<version>-debug.apk    — always built (PRs, main pushes, tags)
+#   UDAC-Remote-<version>-release.apk  — built and verified ONLY when the four
+#                                        release signing secrets are configured
+#                                        (required for tag releases v*)
 
 on:
   workflow_dispatch:
@@ -25,9 +21,13 @@ on:
       - "mobile/**"
       - ".github/workflows/build-apk.yml"
     tags: ["v*"]
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/build-apk.yml"
 
 permissions:
-  contents: write # required to create the GitHub Release and upload APKs
+  contents: read
 
 concurrency:
   group: build-apk-${{ github.ref }}
@@ -37,6 +37,7 @@ jobs:
   apk:
     name: UDAC Remote APK (Android)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -59,31 +60,71 @@ jobs:
         working-directory: mobile
         run: bunx cap sync android
 
-      - name: Assemble APKs (debug + signed release)
-        working-directory: mobile/android
+      - name: Prepare release signing keystore (from repository secrets)
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.UDAC_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.UDAC_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.UDAC_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.UDAC_KEY_PASS }}
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug assembleRelease --no-daemon
+          set -euo pipefail
+          if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${KEYSTORE_PASS:-}" ] && [ -n "${KEY_ALIAS:-}" ] && [ -n "${KEY_PASS:-}" ]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/udac-release.keystore"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
+            chmod 600 "$KEYSTORE_PATH"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+          else
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              echo "::error::Release signing secrets (UDAC_KEYSTORE_BASE64, UDAC_KEYSTORE_PASS, UDAC_KEY_ALIAS, UDAC_KEY_PASS) are required for tagged releases."
+              exit 1
+            fi
+            echo "::notice::Signing secrets not configured; assembling debug APK only."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Collect artifacts
+      - name: Assemble APKs
+        working-directory: mobile/android
+        env:
+          UDAC_KEYSTORE_FILE: ${{ steps.signing.outputs.keystore_path }}
+          UDAC_KEYSTORE_PASS: ${{ secrets.UDAC_KEYSTORE_PASS }}
+          UDAC_KEY_ALIAS: ${{ secrets.UDAC_KEY_ALIAS }}
+          UDAC_KEY_PASS: ${{ secrets.UDAC_KEY_PASS }}
+          UDAC_VERSION_CODE: ${{ github.run_number }}
         run: |
-          set -e
+          set -euo pipefail
+          chmod +x gradlew
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            ./gradlew assembleDebug assembleRelease --no-daemon
+          else
+            ./gradlew assembleDebug --no-daemon
+          fi
+
+      - name: Collect and verify artifacts
+        run: |
+          set -euo pipefail
           VER=$(grep -oP 'versionName\s+"\K[^"]+' mobile/android/app/build.gradle)
           mkdir -p dist
           cp mobile/android/app/build/outputs/apk/debug/app-debug.apk \
              "dist/UDAC-Remote-${VER}-debug.apk"
-          if [ -f mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk ]; then
-            mv mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk \
-               mobile/android/app/build/outputs/apk/release/app-release.apk
-          fi
-          if [ -f mobile/android/app/build/outputs/apk/release/app-release.apk ]; then
-            cp mobile/android/app/build/outputs/apk/release/app-release.apk \
-               "dist/UDAC-Remote-${VER}-release.apk"
-          else
-            echo "::error::signed release APK missing"
-            exit 1
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            REL_APK="mobile/android/app/build/outputs/apk/release/app-release.apk"
+            if [ ! -f "$REL_APK" ]; then
+              echo "::error::Signed release APK missing (refusing to rename unsigned APK)"
+              exit 1
+            fi
+            APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -n 1 || true)
+            if [ -n "$APKSIGNER" ]; then
+              "$APKSIGNER" verify --verbose "$REL_APK"
+            fi
+            cp "$REL_APK" "dist/UDAC-Remote-${VER}-release.apk"
           fi
           ls -la dist/
+
+      - name: Scrub temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/udac-release.keystore"
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
@@ -92,8 +133,21 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
-      - name: Publish GitHub Release with installable APKs (tags only)
-        if: startsWith(github.ref, 'refs/tags/')
+  release:
+    name: Publish GitHub Release (tags only)
+    needs: apk
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: udac-remote-apk
+          path: dist
+
+      - name: Publish GitHub Release with installable APKs
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.apk
@@ -102,14 +156,13 @@ jobs:
             ## UDAC Remote — Android phone control for the UDAC-24 console
 
             ### Install (once, ~30 seconds)
-            1. On the phone, sign in to GitHub in the browser (this repo is private) if not already.
-            2. Tap **UDAC-Remote-…-release.apk** below → download.
-            3. Open the downloaded file → Android asks to allow installs from this source once → **Install**.
-            4. Open **UDAC Remote**, type the PC address shown in the console's PHONE REMOTE panel → CONNECT.
-            5. Enter the 6-digit pairing code from the same panel. Done — full remote mixing.
+            1. Tap **UDAC-Remote-…-release.apk** below → download.
+            2. Open the downloaded file → Android asks to allow installs from this source once → **Install**.
+            3. Open **UDAC Remote**, type the PC address shown in the console's PHONE REMOTE panel → CONNECT.
+            4. Enter the 6-digit pairing code from the same panel. Done — full remote mixing.
 
             ### Notes
-            - `release` APK is properly signed with the project keystore — future versions upgrade in place, settings and pairing sessions keep working.
-            - `debug` APK is the fallback if you prefer the debug key.
+            - `release` APK is signed with the project release signing key via GitHub Secrets — future versions upgrade in place.
+            - `debug` APK is provided as a fallback build.
             - The phone and the PC must be on the same Wi-Fi; the console must be running.
             - Everything is validated twice (hub + console), rate-limited and audited — see `mobile/README.md`.

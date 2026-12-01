@@ -1,6 +1,6 @@
 // Radix-2 complex FFT (double) plus the AnalyserNode emulation used by the
 // spectrum displays: Blackman window, power-domain exponential smoothing
-// (smoothingTimeConstant), float dB and byte ([−100,−30] dB -> 0..255) reads.
+// (smoothingTimeConstant), float dB and byte ([-100,0] dB -> 0..255) reads.
 #pragma once
 
 #include <complex>
@@ -39,7 +39,7 @@ class SpectrumAnalyser {
   // Recompute the smoothed spectrum from the newest fftSize samples.
   void compute();
   void floatFftDataDb(std::vector<double>& out) const;      // dB, size fftSize/2
-  void byteFftData(std::vector<uint8_t>& out) const;         // 0..255, [−100,−30] dB
+  void byteFftData(std::vector<uint8_t>& out) const;         // 0..255, [-100,0] dB
   uint32_t binCount() const { return fftSize_ / 2; }
   double binHz() const { return binHz_; }
   void setSampleRate(double sr) { binHz_ = sr / static_cast<double>(fftSize_); }

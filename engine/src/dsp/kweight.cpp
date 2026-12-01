@@ -92,6 +92,7 @@ void LoudnessMeter::reset() {
   for (auto& a : acc_) { a[0] = 0.0; a[1] = 0.0; }
   hopSamples_ = 0;
   hopIdx_ = 0;
+  hopsCompleted_ = 0;
   hopTarget_ = static_cast<uint64_t>(std::lround(0.1 * sr_));
   blockTarget_ = static_cast<uint64_t>(std::lround(0.4 * sr_));
   blocks_.clearForProducer();
@@ -109,7 +110,7 @@ void LoudnessMeter::process(const float* const* ch, uint32_t nch, uint32_t frame
       for (int p = 0; p < 4; ++p) acc_[p][c] += y2;
       // True peak: 4x oversampling chain.
       float up1[2], u2a[2], u2b[2];
-      tpUp1_[c].upsample(x, up1);
+      tpUp1_[c].upsample(static_cast<float>(x), up1);
       tpUp2_[c].upsample(up1[0], u2a);
       tpUp2_[c].upsample(up1[1], u2b);
       const double tp = std::max(std::max(std::fabs(static_cast<double>(u2a[0])),
@@ -124,60 +125,63 @@ void LoudnessMeter::process(const float* const* ch, uint32_t nch, uint32_t frame
     ++hopSamples_;
     if (hopSamples_ >= hopTarget_) {
       hopSamples_ = 0;
-      // Finish accumulator hopIdx_ (a full 400 ms of samples was accumulated).
+      if (hopsCompleted_ < 4) ++hopsCompleted_;
+      // Only emit once a full 400 ms window has been accumulated (avoid
+      // polluting integrated history with the first 3 partial hops).
       double z = 0.0;
       for (uint32_t c = 0; c < channels_; ++c) z += acc_[hopIdx_][c] / static_cast<double>(blockTarget_);
       acc_[hopIdx_][0] = 0.0;
       acc_[hopIdx_][1] = 0.0;
       hopIdx_ = (hopIdx_ + 1) & 3;
-      if (!blocks_.push(z)) {
-        // Overflow policy: drop oldest is not available (SPSC); drop newest and
-        // count via block gap. Reader tolerates gaps (documents as drop).
-      } else {
-        blocksOut_.fetch_add(1, std::memory_order_relaxed);
+      if (hopsCompleted_ >= 4) {
+        if (blocks_.push(z)) {
+          blocksOut_.fetch_add(1, std::memory_order_relaxed);
+        }
       }
     }
   }
 }
 
 void LoudnessReader::reset() {
-  history_.assign(kMaxHistory, -120.0);
+  history_.assign(kMaxHistory, BlockEntry{-120.0, 0.0});
   histPos_ = 0;
   histCount_ = 0;
-  momentary_ = shortTerm_ = integrated_ = -120.0;
+  momentary_.store(-120.0, std::memory_order_relaxed);
+  shortTerm_.store(-120.0, std::memory_order_relaxed);
+  integrated_.store(-120.0, std::memory_order_relaxed);
 }
 
 void LoudnessReader::pushBlock(double z) {
-  const double l = (z > 1e-12) ? -0.691 + 10.0 * std::log10(z) : -120.0;
-  history_[histPos_] = l;
+  const double clampedZ = z > 1e-12 ? z : 0.0;
+  const double l = clampedZ > 0.0 ? -0.691 + 10.0 * std::log10(clampedZ) : -120.0;
+  history_[histPos_] = BlockEntry{l, clampedZ};
   histPos_ = (histPos_ + 1) % kMaxHistory;
   if (histCount_ < kMaxHistory) ++histCount_;
-  momentary_ = l;
+  momentary_.store(l, std::memory_order_relaxed);
   // Short-term: mean power over the last 30 blocks (3 s).
   {
     const size_t n = std::min(histCount_, static_cast<size_t>(30));
     double zs = 0.0;
-    size_t cnt = 0;
     for (size_t k = 0; k < n; ++k) {
-      const double bl = history_[(histPos_ + kMaxHistory - 1 - k) % kMaxHistory];
-      if (bl > -120.0) zs += std::pow(10.0, (bl + 0.691) / 10.0);
-      ++cnt;
+      zs += history_[(histPos_ + kMaxHistory - 1 - k) % kMaxHistory].power;
     }
-    shortTerm_ = cnt > 0 ? -0.691 + 10.0 * std::log10(zs / static_cast<double>(cnt)) : -120.0;
+    const double meanZ = n > 0 ? zs / static_cast<double>(n) : 0.0;
+    shortTerm_.store(meanZ > 1e-12 ? -0.691 + 10.0 * std::log10(meanZ) : -120.0,
+                     std::memory_order_relaxed);
   }
   // Gated integrated (absolute -70 LUFS, relative -10 LU).
   {
     double sumPow = 0.0;
     size_t cnt = 0;
     for (size_t k = 0; k < histCount_; ++k) {
-      const double bl = history_[k];
-      if (bl > -70.0) {
-        sumPow += std::pow(10.0, (bl + 0.691) / 10.0);
+      const BlockEntry& be = history_[k];
+      if (be.lufs > -70.0) {
+        sumPow += be.power;
         ++cnt;
       }
     }
-    if (cnt == 0) {
-      integrated_ = -120.0;
+    if (cnt == 0 || sumPow <= 1e-12) {
+      integrated_.store(-120.0, std::memory_order_relaxed);
       return;
     }
     const double mean = -0.691 + 10.0 * std::log10(sumPow / static_cast<double>(cnt));
@@ -185,13 +189,15 @@ void LoudnessReader::pushBlock(double z) {
     double sum2 = 0.0;
     size_t cnt2 = 0;
     for (size_t k = 0; k < histCount_; ++k) {
-      const double bl = history_[k];
-      if (bl > -70.0 && bl > relGate) {
-        sum2 += std::pow(10.0, (bl + 0.691) / 10.0);
+      const BlockEntry& be = history_[k];
+      if (be.lufs > -70.0 && be.lufs > relGate) {
+        sum2 += be.power;
         ++cnt2;
       }
     }
-    integrated_ = cnt2 > 0 ? -0.691 + 10.0 * std::log10(sum2 / static_cast<double>(cnt2)) : -120.0;
+    const double mean2 = cnt2 > 0 ? sum2 / static_cast<double>(cnt2) : 0.0;
+    integrated_.store(mean2 > 1e-12 ? -0.691 + 10.0 * std::log10(mean2) : -120.0,
+                      std::memory_order_relaxed);
   }
 }
 

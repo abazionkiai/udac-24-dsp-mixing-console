@@ -1,11 +1,11 @@
-// UDAC desktop preload — safe, minimal bridge.
+// UDAC desktop preload — safe, minimal, sandbox-compatible bridge.
 // The web app detects the desktop shell through window.udacDesktop and shows
 // a "DESKTOP APP" pill in the top bar. Nothing else leaks into the renderer.
 //
-// engineDirect is set (packaged mode) when the Electron shell spawned the
-// bundled engined daemon: the renderer then connects straight to it on the
-// loopback interface instead of the dev gateway's port transform.
-const { contextBridge } = require("electron");
+// engineDirect (including the per-launch loopback auth token) is fetched once
+// from the main process via IPC rather than process.env, so BrowserWindow
+// runs with sandbox: true and secrets never appear in env/argv.
+const { contextBridge, ipcRenderer } = require("electron");
 
 const bridge = {
   isDesktop: true,
@@ -17,11 +17,13 @@ const bridge = {
   },
 };
 
-if (process.env.UDAC_ENGINE_DIRECT === "1") {
-  bridge.engineDirect = {
-    ws: "ws://127.0.0.1:3010/",
-    http: "http://127.0.0.1:3010",
-  };
+try {
+  const cfg = ipcRenderer.sendSync("udac:get-bridge-config");
+  if (cfg && cfg.engineDirect) {
+    bridge.engineDirect = cfg.engineDirect;
+  }
+} catch {
+  /* dev mode or IPC unavailable */
 }
 
 contextBridge.exposeInMainWorld("udacDesktop", bridge);

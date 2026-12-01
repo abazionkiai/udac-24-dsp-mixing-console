@@ -24,7 +24,8 @@ set(UDAC_ASIO_SDK_PATH "" CACHE PATH "Directory containing the accepted Steinber
 # Warnings-as-errors for owned code. -Wconversion is deliberately omitted for
 # DSP code (documented in ADR-0003); the curated set below is enforced.
 if(MSVC)
-  add_compile_options(/W4 /WX /permissive- /Zc:__cplusplus /w14242)
+  add_compile_options(/W4 /WX /permissive- /Zc:__cplusplus /w14242 /wd4324)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX)
 else()
   add_compile_options(
     -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion
@@ -63,9 +64,13 @@ set(UDAC_SOURCES
 set(UDAC_LIBS "")
 set(UDAC_DEFINES "")
 
+if(WIN32)
+  list(APPEND UDAC_LIBS avrt)
+endif()
+
 if(WIN32 AND UDAC_ENABLE_WASAPI)
   list(APPEND UDAC_SOURCES src/device_backends/wasapi_backend.cpp)
-  list(APPEND UDAC_LIBS ole32 avrt)
+  list(APPEND UDAC_LIBS ole32)
   list(APPEND UDAC_DEFINES UDAC_HAVE_WASAPI=1)
 endif()
 
@@ -82,10 +87,16 @@ endif()
 
 # Internal static core (tests + tool link this; full C++ surface) ...
 add_library(udac_engine_core STATIC ${UDAC_SOURCES})
+target_compile_definitions(udac_engine_core PUBLIC UDAC_STATIC=1 PRIVATE ${UDAC_DEFINES})
 target_include_directories(udac_engine_core
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
-          ${CMAKE_CURRENT_SOURCE_DIR}/include
-          ${UDAC_ASIO_SDK_PATH}/common)
+          ${CMAKE_CURRENT_SOURCE_DIR}/include)
+if(UDAC_ENABLE_ASIO)
+  target_include_directories(udac_engine_core PRIVATE ${UDAC_ASIO_SDK_PATH}/common)
+endif()
+if(UDAC_LIBS)
+  target_link_libraries(udac_engine_core PUBLIC ${UDAC_LIBS})
+endif()
 if(UDAC_RT_GUARD)
   target_compile_definitions(udac_engine_core PRIVATE UDAC_RT_GUARD=1)
 endif()
@@ -100,8 +111,18 @@ set_target_properties(udac_engine PROPERTIES
 target_compile_definitions(udac_engine PRIVATE UDAC_BUILDING_DLL=1 ${UDAC_DEFINES})
 target_include_directories(udac_engine
   PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
-          ${UDAC_ASIO_SDK_PATH}/common)
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(UDAC_ENABLE_ASIO)
+  target_include_directories(udac_engine PRIVATE ${UDAC_ASIO_SDK_PATH}/common)
+endif()
+if(UDAC_LIBS)
+  target_link_libraries(udac_engine PRIVATE ${UDAC_LIBS})
+endif()
+if(MSVC)
+  # Emit .pdb debug symbols even for Release DLL builds (CI symbol upload).
+  target_compile_options(udac_engine PRIVATE /Zi)
+  target_link_options(udac_engine PRIVATE /DEBUG /OPT:REF /OPT:ICF)
+endif()
 
 # Hide the C ABI only: export via UDAC_API macro in the public header.
 if(NOT MSVC)

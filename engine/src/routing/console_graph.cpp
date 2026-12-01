@@ -15,8 +15,8 @@ void GeqInsert::prepare(double sr, const GeqCurveHolder* curve) {
   for (int i = 0; i < static_cast<int>(kGeqBands); ++i) {
     gains[i].init(0.0);
     gains[i].setTau(sr, 0.015);
-    stateL_[i] = {0.0f, 0.0f};
-    stateR_[i] = {0.0f, 0.0f};
+    stateL_[i] = {0.0, 0.0};
+    stateR_[i] = {0.0, 0.0};
     bandCoeffs_[i] = designBiquad(FilterType::Peaking, kGeqBandFreqs[i], kGeqQ, 0.0, sr);
   }
   bypassGain.init(0.0);
@@ -36,8 +36,9 @@ void GeqInsert::stepQuantum(double sr, const GeqCurveHolder* curve) {
   for (int i = 0; i < static_cast<int>(kGeqBands); ++i) {
     const double composed = clampv(s->programmed[i] + s->guardCuts[i], -45.0, 15.0);
     gains[i].setTarget(composed);
-    gains[i].stepN(kQuantum);
-    bandCoeffs_[i] = designBiquad(FilterType::Peaking, kGeqBandFreqs[i], kGeqQ, gains[i].current(), sr);
+    if (gains[i].stepN(kQuantum)) {
+      bandCoeffs_[i] = designBiquad(FilterType::Peaking, kGeqBandFreqs[i], kGeqQ, gains[i].current(), sr);
+    }
   }
   bypassGain.setTarget(curve->bypass.load(std::memory_order_acquire) ? 1.0 : 0.0);
   bypassGain.stepN(kQuantum);
@@ -128,7 +129,8 @@ void initChannelCommon(ChannelRt* ch, const ChannelParams& p, const BuildEnv& en
   ch->instMakeup.init(1.0); ch->instMakeup.setTau(sr, 0.03);
   ch->diPadGain.init(1.0); ch->diPadGain.setTau(sr, 0.01);
   ch->diDcF.init(2.0); ch->diDcF.setTau(sr, 0.02);
-  ch->diSat.prepare(2);
+  ch->diSat[0].prepare(2);
+  ch->diSat[1].prepare(2);
   ch->diSatCurve = std::make_shared<const std::vector<float>>(makeDiSatCurve(kSatCurveN));
   ch->diSatWet.init(0.0); ch->diSatWet.setTau(sr, 0.01);
   ch->diSatDry.init(1.0); ch->diSatDry.setTau(sr, 0.01);
@@ -141,7 +143,8 @@ void initChannelCommon(ChannelRt* ch, const ChannelParams& p, const BuildEnv& en
   ch->humGain.init(0.0); ch->humGain.setTau(sr, 0.05);
   ch->srcGain.init(0.0); ch->srcGain.setTau(sr, 0.02);
   ch->trimGain.init(1.0); ch->trimGain.setTau(sr, 0.02);
-  ch->sat.prepare(2);
+  ch->sat[0].prepare(2);
+  ch->sat[1].prepare(2);
   ch->satWet.init(0.0); ch->satWet.setTau(sr, 0.01);
   ch->satDry.init(1.0); ch->satDry.setTau(sr, 0.01);
   ch->polGain.init(1.0); ch->polGain.setTau(sr, 0.02);
@@ -218,7 +221,8 @@ MasterRt* buildMaster(const MasterParams& p, const BuildEnv& env, const GeqCurve
   m->limiter.setParams({p.limiterCeiling - 2.0, 0.0, 20.0, 0.002, 0.2});
   m->limWet.init(1.0); m->limWet.setTau(sr, 0.01);
   m->limDry.init(0.0); m->limDry.setTau(sr, 0.01);
-  m->ceiling.prepare(4);
+  m->ceiling[0].prepare(4);
+  m->ceiling[1].prepare(4);
   m->outGain.init(dbToGain(p.outGain)); m->outGain.setTau(sr, 0.02);
   m->monitorGain.init(dbToGain(-0.92)); m->monitorGain.setTau(sr, 0.02);
   m->monitorMuted.store(false, std::memory_order_relaxed);
@@ -484,26 +488,40 @@ inline void processChannel(ChannelRt& ch, ConsoleGraph& g, RenderCtx& ctx, uint3
   }
 
   // ---- Per-quantum coefficient refresh (block-rate, matching Web Audio's
-  // render-quantum granularity; values themselves ride per-sample smoothers).
-  ch.classLoadF.stepN(n); ch.classLoadQ.stepN(n); ch.instMakeup.stepN(n);
-  ch.diPadGain.stepN(n); ch.diDcF.stepN(n); ch.diNotchGain.stepN(n);
-  ch.srcGain.stepN(n); ch.trimGain.stepN(n);
-  ch.classLoad.setCoeffs(
-      designBiquad(FilterType::Lowpass, ch.classLoadF.current(), ch.classLoadQ.current(), 0.0, sr));
-  ch.diDc.setCoeffs(designBiquad(FilterType::Highpass, ch.diDcF.current(), 0.707, 0.0, sr));
-  for (int i = 0; i < kDiNotchCount; ++i) {
-    ch.diNotch[i].setCoeffs(designBiquad(FilterType::Peaking, ch.diNotchFreq[i], kDiNotchQ,
-                                         ch.diNotchGain.current(), sr));
+  // render-quantum granularity; only redesign when parameters moved or on init).
+  const bool initF = !ch.filtersInit;
+  ch.filtersInit = true;
+  if ((ch.classLoadF.stepN(n) | ch.classLoadQ.stepN(n)) || initF) {
+    ch.classLoad.setCoeffs(
+        designBiquad(FilterType::Lowpass, ch.classLoadF.current(), ch.classLoadQ.current(), 0.0, sr));
   }
-  ch.hpfF.stepN(n); ch.lpfF.stepN(n);
-  ch.hpf.setCoeffs(designBiquad(FilterType::Highpass, ch.hpfF.current(), 0.707, 0.0, sr));
-  ch.lpf.setCoeffs(designBiquad(FilterType::Lowpass, ch.lpfF.current(), 0.707, 0.0, sr));
+  if (ch.diDcF.stepN(n) || initF) {
+    ch.diDc.setCoeffs(designBiquad(FilterType::Highpass, ch.diDcF.current(), 0.707, 0.0, sr));
+  }
+  const bool diNotchMoved = ch.diNotchGain.stepN(n);
+  const bool runDiNotch =
+      std::fabs(ch.diNotchGain.current()) > 1e-6 || std::fabs(ch.diNotchGain.target()) > 1e-6;
+  if (runDiNotch && (diNotchMoved || initF)) {
+    for (int i = 0; i < kDiNotchCount; ++i) {
+      ch.diNotch[i].setCoeffs(designBiquad(FilterType::Peaking, ch.diNotchFreq[i], kDiNotchQ,
+                                           ch.diNotchGain.current(), sr));
+    }
+  }
+  if (ch.hpfF.stepN(n) || initF) {
+    ch.hpf.setCoeffs(designBiquad(FilterType::Highpass, ch.hpfF.current(), 0.707, 0.0, sr));
+  }
+  if (ch.lpfF.stepN(n) || initF) {
+    ch.lpf.setCoeffs(designBiquad(FilterType::Lowpass, ch.lpfF.current(), 0.707, 0.0, sr));
+  }
   for (uint32_t b = 0; b < kMaxPeqBands; ++b) {
-    ch.peqF[b].stepN(n); ch.peqQ[b].stepN(n); ch.peqG[b].stepN(n);
-    BiquadCoeffs cs[2];
-    const int secs = designPeqSections(ch.peqCode[b], ch.peqF[b].current(),
-                                       ch.peqQ[b].current(), ch.peqG[b].current(), sr, cs);
-    for (int s = 0; s < secs; ++s) ch.peq[b * 2 + s].setCoeffs(cs[s]);
+    const bool moved = (ch.peqF[b].stepN(n) | ch.peqQ[b].stepN(n) | ch.peqG[b].stepN(n)) != 0;
+    if (moved || ch.peqDirty[b] || initF) {
+      ch.peqDirty[b] = false;
+      BiquadCoeffs cs[2];
+      const int secs = designPeqSections(ch.peqCode[b], ch.peqF[b].current(),
+                                         ch.peqQ[b].current(), ch.peqG[b].current(), sr, cs);
+      for (int s = 0; s < secs; ++s) ch.peq[b * 2 + s].setCoeffs(cs[s]);
+    }
   }
   ch.agcGain.setTarget(dbToGain(ch.agcTargetDb.load(std::memory_order_relaxed)));
   ch.delay.stepQuantum();
@@ -511,36 +529,64 @@ inline void processChannel(ChannelRt& ch, ConsoleGraph& g, RenderCtx& ctx, uint3
 
   const std::vector<float>* satCurve = ch.satCurve.load(std::memory_order_acquire);
   const std::vector<float>* diCurve = ch.diSatCurve.get();
+  const bool runDiSat = ch.diSatWet.current() > 1e-7 || ch.diSatWet.target() > 1e-7;
+  const bool runSat = ch.satWet.current() > 1e-7 || ch.satWet.target() > 1e-7;
+  const bool runClip = ch.clipWet.current() > 1e-7 || ch.clipWet.target() > 1e-7;
 
   // ---- Pass 1: preamp/DI/saturation/polarity into clip wet/dry legs ----
+  // Step each smoother exactly once per sample so stereo files aren't stepped 2x.
   for (uint32_t i = 0; i < n; ++i) {
+    const float gInst = static_cast<float>(ch.instMakeup.next());
+    const float gThru = static_cast<float>(ch.thruGain.next());
+    const float gDiPad = static_cast<float>(ch.diPadGain.next());
+    const float gDiW = static_cast<float>(ch.diSatWet.next());
+    const float gDiD = static_cast<float>(ch.diSatDry.next());
+    const float gSrc = static_cast<float>(ch.srcGain.next());
+    const float gTrim = static_cast<float>(ch.trimGain.next());
+    const float gSatW = static_cast<float>(ch.satWet.next());
+    const float gSatD = static_cast<float>(ch.satDry.next());
+    const float gPol = static_cast<float>(ch.polGain.next());
+    const float gClipW = static_cast<float>(ch.clipWet.next());
+    const float gClipD = static_cast<float>(ch.clipDry.next());
     for (uint32_t c = 0; c < nch; ++c) {
       float x = c == 0 ? srcL[i] : srcR[i];
       x = c == 0 ? ch.classLoad.processL(x) : ch.classLoad.processR(x);
-      x *= static_cast<float>(ch.instMakeup.next());
-      if (c == 0) ctx.thru[ch.slot][i] = x * static_cast<float>(ch.thruGain.next());
-      x *= static_cast<float>(ch.diPadGain.next());
+      x *= gInst;
+      if (c == 0) ctx.thru[ch.slot][i] = x * gThru;
+      x *= gDiPad;
       x = c == 0 ? ch.diDc.processL(x) : ch.diDc.processR(x);
-      const float diShaped = ch.diSat.process(x, diCurve);
-      x = diShaped * static_cast<float>(ch.diSatWet.next()) + x * static_cast<float>(ch.diSatDry.next());
-      for (int k = 0; k < kDiNotchCount; ++k) {
-        x = c == 0 ? ch.diNotch[k].processL(x) : ch.diNotch[k].processR(x);
+      if (runDiSat) {
+        const float diShaped = ch.diSat[c].process(x, diCurve);
+        x = diShaped * gDiW + x * gDiD;
+      } else {
+        x *= gDiD;
       }
-      x *= static_cast<float>(ch.srcGain.next());
-      x *= static_cast<float>(ch.trimGain.next());
-      const float sat = ch.sat.process(x, satCurve);
-      x = sat * static_cast<float>(ch.satWet.next()) + x * static_cast<float>(ch.satDry.next());
-      x *= static_cast<float>(ch.polGain.next());
-      (c == 0 ? wetL : wetR)[i] = x * static_cast<float>(ch.clipWet.next());
-      (c == 0 ? dryL : dryR)[i] = x * static_cast<float>(ch.clipDry.next());
+      if (runDiNotch) {
+        for (int k = 0; k < kDiNotchCount; ++k) {
+          x = c == 0 ? ch.diNotch[k].processL(x) : ch.diNotch[k].processR(x);
+        }
+      }
+      x *= gSrc;
+      x *= gTrim;
+      if (runSat) {
+        const float sat = ch.sat[c].process(x, satCurve);
+        x = sat * gSatW + x * gSatD;
+      } else {
+        x *= gSatD;
+      }
+      x *= gPol;
+      (c == 0 ? wetL : wetR)[i] = x * gClipW;
+      (c == 0 ? dryL : dryR)[i] = x * gClipD;
     }
     if (nch == 1) { wetR[i] = wetL[i]; dryR[i] = dryL[i]; }
   }
 
   // ---- Clip-guard compressor on the wet leg ----
-  {
+  if (runClip) {
     float* legs[2] = {wetL, wetR};
     ch.clip.process(legs, nch, n);
+  } else if (ch.clip.reductionDb() != 0.0) {
+    ch.clip.reset();
   }
 
   // ---- Pass 2: delay, filters, AGC, taps ----
@@ -572,18 +618,30 @@ inline void processChannel(ChannelRt& ch, ConsoleGraph& g, RenderCtx& ctx, uint3
   }
   // ---- Channel compressor (wet/dry crossfade + makeup) ----
   {
-    for (uint32_t i = 0; i < n; ++i) {
-      const float w = static_cast<float>(ch.compWet.next());
-      const float d = static_cast<float>(ch.compDry.next());
-      wetL[i] = outL[i] * w; wetR[i] = outR[i] * w;
-      dryL[i] = outL[i] * d; dryR[i] = outR[i] * d;
-    }
-    float* legs[2] = {wetL, wetR};
-    ch.comp.process(legs, 2, n);
-    const float mk = static_cast<float>(ch.compMakeup.next());
-    for (uint32_t i = 0; i < n; ++i) {
-      outL[i] = (wetL[i] + dryL[i]) * mk;
-      outR[i] = (wetR[i] + dryR[i]) * mk;
+    const bool runComp = ch.compWet.current() > 1e-7 || ch.compWet.target() > 1e-7;
+    if (runComp) {
+      for (uint32_t i = 0; i < n; ++i) {
+        const float w = static_cast<float>(ch.compWet.next());
+        const float d = static_cast<float>(ch.compDry.next());
+        wetL[i] = outL[i] * w; wetR[i] = outR[i] * w;
+        dryL[i] = outL[i] * d; dryR[i] = outR[i] * d;
+      }
+      float* legs[2] = {wetL, wetR};
+      ch.comp.process(legs, 2, n);
+      for (uint32_t i = 0; i < n; ++i) {
+        const float mk = static_cast<float>(ch.compMakeup.next());
+        outL[i] = (wetL[i] + dryL[i]) * mk;
+        outR[i] = (wetR[i] + dryR[i]) * mk;
+      }
+    } else {
+      if (ch.comp.reductionDb() != 0.0) ch.comp.reset();
+      for (uint32_t i = 0; i < n; ++i) {
+        (void)ch.compWet.next();
+        const float d = static_cast<float>(ch.compDry.next());
+        const float mk = static_cast<float>(ch.compMakeup.next());
+        outL[i] *= d * mk;
+        outR[i] *= d * mk;
+      }
     }
   }
   // ---- PFL tap (post makeup, pre fader) ----
@@ -660,6 +718,11 @@ void processQuantum(ConsoleGraph& g, RenderCtx& ctx, uint32_t n) {
   MasterRt* m = g.master.load(std::memory_order_acquire);
   if (m) {
     if (m->geqCurve) m->geq.stepQuantum(sr, m->geqCurve);
+    // Fold supervisor-owned master AGC and broadband guard-trim targets.
+    m->masterAgc.setTarget(dbToGain(m->masterAgcTargetDb.load(std::memory_order_relaxed)));
+    const double gtTau = m->guardTrimTau.load(std::memory_order_relaxed);
+    if (gtTau > 0.0) m->guardTrim.setTau(sr, gtTau);
+    m->guardTrim.setTarget(dbToGain(m->guardTrimTargetDb.load(std::memory_order_relaxed)));
     const std::vector<float>* ceilCurve = m->ceilingCurve.load(std::memory_order_acquire);
     m->monitorGain.setTarget(m->monitorMuted.load(std::memory_order_relaxed) ? 0.0 : m->monitorLevelTarget);
     for (uint32_t i = 0; i < n; ++i) {
@@ -687,8 +750,8 @@ void processQuantum(ConsoleGraph& g, RenderCtx& ctx, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i) {
       float l = ctx.chScratch[2][i] + ctx.chScratch[4][i];
       float r = ctx.chScratch[3][i] + ctx.chScratch[5][i];
-      l = m->ceiling.process(l, ceilCurve);
-      r = m->ceiling.process(r, ceilCurve);
+      l = m->ceiling[0].process(l, ceilCurve);
+      r = m->ceiling[1].process(r, ceilCurve);
       const float og = static_cast<float>(m->outGain.next());
       ctx.mainOut[0][i] = l * og;
       ctx.mainOut[1][i] = r * og;
@@ -712,6 +775,7 @@ void processQuantum(ConsoleGraph& g, RenderCtx& ctx, uint32_t n) {
     if (x->enabled) {
       for (size_t b = 0; b < x->bands.size(); ++b) {
         BandRt& br = x->bands[b];
+        br.delay.stepQuantum();
         for (uint32_t i = 0; i < n; ++i) {
           float l = ctx.xoverFeed[0][i], r = ctx.xoverFeed[1][i];
           for (auto& f : br.hp) { l = f.processL(l); r = f.processR(r); }
@@ -728,6 +792,7 @@ void processQuantum(ConsoleGraph& g, RenderCtx& ctx, uint32_t n) {
     }
     if (x->subEnabled) {
       SubRt& s = x->sub;
+      s.delay.stepQuantum();
       for (uint32_t i = 0; i < n; ++i) {
         float v = (ctx.xoverFeed[0][i] + ctx.xoverFeed[1][i]) * 0.5f;
         for (auto& f : s.rumble) v = f.processL(v);
@@ -789,18 +854,25 @@ void processQuantum(ConsoleGraph& g, RenderCtx& ctx, uint32_t n) {
     o->delay.stepQuantum();
     for (uint32_t i = 0; i < n; ++i) {
       float l = sl[i], r = srp[i];
-      // Patch chain.
+      // Patch chain (every module honors wet/dry bypass crossfade).
       for (auto& mod : o->chain) {
+        const float w = static_cast<float>(mod.wet.next());
+        const float d = static_cast<float>(mod.dry.next());
         if (mod.kind == "eq" && mod.eqCurve) {
-          mod.eq.process(l, r);
+          float wl = l, wr = r;
+          mod.eq.process(wl, wr);
+          l = wl * w + l * d;
+          r = wr * w + r * d;
         } else if (mod.kind == "delay") {
-          mod.delay.process(l, r);
+          float wl = l, wr = r;
+          mod.delay.process(wl, wr);
+          l = wl * w + l * d;
+          r = wr * w + r * d;
         } else if (mod.kind == "gain") {
           const float gg = static_cast<float>(mod.gain.next());
-          l *= gg; r *= gg;
+          l = (l * gg) * w + l * d;
+          r = (r * gg) * w + r * d;
         } else if (mod.kind == "limiter") {
-          const float w = static_cast<float>(mod.wet.next());
-          const float d = static_cast<float>(mod.dry.next());
           float legBuf[2] = {l * w, r * w};
           float* legPtr[2] = {&legBuf[0], &legBuf[1]};
           mod.limiter.process(legPtr, 2, 1);
@@ -820,7 +892,7 @@ void processQuantum(ConsoleGraph& g, RenderCtx& ctx, uint32_t n) {
     o->win.push(ctx.tmpA, n);
     if (o->hwChannel >= 0) {
       const uint32_t c0 = static_cast<uint32_t>(o->hwChannel);
-      if (ctx.out[c0] && ctx.out[c0 + 1]) {
+      if (c0 + 1 < kMaxOutputs && ctx.out[c0] && ctx.out[c0 + 1]) {
         for (uint32_t i = 0; i < n; ++i) {
           ctx.out[c0][i] += ctx.chScratch[6][i];
           ctx.out[c0 + 1][i] += ctx.chScratch[7][i];
@@ -936,10 +1008,10 @@ void disposeCmdPayload(const Cmd& c) {
 
 void applyCmdToGraph(ConsoleGraph& g, SpscRing<Cmd>& graveyard, const Cmd& c) {
   auto ch = [&](uint32_t i) -> ChannelRt* {
-    return i < kMaxChannels ? g.channels[i].load(std::memory_order_relaxed) : nullptr;
+    return i < kMaxChannels ? g.channels[i].load(std::memory_order_acquire) : nullptr;
   };
   auto bus = [&](uint32_t i) -> BusRt* {
-    return i < kMaxBuses ? g.buses[i].load(std::memory_order_relaxed) : nullptr;
+    return i < kMaxBuses ? g.buses[i].load(std::memory_order_acquire) : nullptr;
   };
   switch (c.k) {
     case Cmd::K::ChGain: {
@@ -980,7 +1052,10 @@ void applyCmdToGraph(ConsoleGraph& g, SpscRing<Cmd>& graveyard, const Cmd& c) {
     }
     case Cmd::K::ChHum: {
       ChannelRt* q = ch(c.a);
-      if (q) q->humGain.setTarget(c.x);
+      if (q) {
+        q->humOn = c.x > 0.0;
+        q->humGain.setTarget(c.x);
+      }
       break;
     }
     case Cmd::K::ChSatWetDry: {
@@ -1086,7 +1161,10 @@ void applyCmdToGraph(ConsoleGraph& g, SpscRing<Cmd>& graveyard, const Cmd& c) {
         const uint32_t band = c.b & 0xFF;
         const uint32_t typeCode = (c.b >> 8) & 0xFF;
         if (band < kMaxPeqBands) {
-          if (typeCode < kPeqTypeCount) p->peqCode[band] = typeCode;
+          if (typeCode < kPeqTypeCount && p->peqCode[band] != typeCode) {
+            p->peqCode[band] = typeCode;
+            p->peqDirty[band] = true;
+          }
           p->peqF[band].setTarget(c.x);
           p->peqQ[band].setTarget(c.y);
           p->peqG[band].setTarget(c.z);
@@ -1105,7 +1183,7 @@ void applyCmdToGraph(ConsoleGraph& g, SpscRing<Cmd>& graveyard, const Cmd& c) {
       break;
     }
     case Cmd::K::MstLimiter: {
-      MasterRt* m = g.master.load(std::memory_order_relaxed);
+      MasterRt* m = g.master.load(std::memory_order_acquire);
       if (m) {
         if (c.p) m->limiter.setParams(static_cast<const CompParamsPod*>(c.p)->params);
         m->limWet.setTarget(c.x);
@@ -1115,22 +1193,22 @@ void applyCmdToGraph(ConsoleGraph& g, SpscRing<Cmd>& graveyard, const Cmd& c) {
       break;
     }
     case Cmd::K::MstOut: {
-      MasterRt* m = g.master.load(std::memory_order_relaxed);
+      MasterRt* m = g.master.load(std::memory_order_acquire);
       if (m) m->outGain.setTarget(c.x);
       break;
     }
     case Cmd::K::MonGain: {
-      MasterRt* m = g.master.load(std::memory_order_relaxed);
+      MasterRt* m = g.master.load(std::memory_order_acquire);
       if (m) m->monitorLevelTarget = c.x;
       break;
     }
     case Cmd::K::MonMute: {
-      MasterRt* m = g.master.load(std::memory_order_relaxed);
+      MasterRt* m = g.master.load(std::memory_order_acquire);
       if (m) m->monitorMuted.store(c.x != 0.0, std::memory_order_relaxed);
       break;
     }
     case Cmd::K::MonSrc: {
-      MasterRt* m = g.master.load(std::memory_order_relaxed);
+      MasterRt* m = g.master.load(std::memory_order_acquire);
       if (m) {
         m->monitor.kind = static_cast<SourceRef::Kind>(
             static_cast<std::underlying_type<SourceRef::Kind>::type>(c.x));
@@ -1139,42 +1217,42 @@ void applyCmdToGraph(ConsoleGraph& g, SpscRing<Cmd>& graveyard, const Cmd& c) {
       break;
     }
     case Cmd::K::XbGain: {
-      CrossoverRt* x = g.crossover.load(std::memory_order_relaxed);
+      CrossoverRt* x = g.crossover.load(std::memory_order_acquire);
       if (x && c.a < x->bands.size()) x->bands[c.a].gain.setTarget(c.x);
       break;
     }
     case Cmd::K::XbPol: {
-      CrossoverRt* x = g.crossover.load(std::memory_order_relaxed);
+      CrossoverRt* x = g.crossover.load(std::memory_order_acquire);
       if (x && c.a < x->bands.size()) x->bands[c.a].pol.setTarget(c.x);
       break;
     }
     case Cmd::K::XbDelay: {
-      CrossoverRt* x = g.crossover.load(std::memory_order_relaxed);
+      CrossoverRt* x = g.crossover.load(std::memory_order_acquire);
       if (x && c.a < x->bands.size()) x->bands[c.a].delay.setTarget(c.x);
       break;
     }
     case Cmd::K::SubGain: {
-      CrossoverRt* x = g.crossover.load(std::memory_order_relaxed);
+      CrossoverRt* x = g.crossover.load(std::memory_order_acquire);
       if (x) x->sub.gain.setTarget(c.x);
       break;
     }
     case Cmd::K::SubPol: {
-      CrossoverRt* x = g.crossover.load(std::memory_order_relaxed);
+      CrossoverRt* x = g.crossover.load(std::memory_order_acquire);
       if (x) x->sub.pol.setTarget(c.x);
       break;
     }
     case Cmd::K::SubDelay: {
-      CrossoverRt* x = g.crossover.load(std::memory_order_relaxed);
+      CrossoverRt* x = g.crossover.load(std::memory_order_acquire);
       if (x) x->sub.delay.setTarget(c.x);
       break;
     }
     case Cmd::K::SubLimThresh: {
-      CrossoverRt* x = g.crossover.load(std::memory_order_relaxed);
+      CrossoverRt* x = g.crossover.load(std::memory_order_acquire);
       if (x) x->sub.limiter.setParams({c.x, 6.0, 4.0, 0.01, 0.25});
       break;
     }
     case Cmd::K::BcParams: {
-      BroadcastRt* b = g.broadcast.load(std::memory_order_relaxed);
+      BroadcastRt* b = g.broadcast.load(std::memory_order_acquire);
       if (b && c.p) {
         const BroadcastDspParams& p = static_cast<const BroadcastPod*>(c.p)->p;
         b->lowCutF.setTarget(p.lowCutHz);
@@ -1190,12 +1268,12 @@ void applyCmdToGraph(ConsoleGraph& g, SpscRing<Cmd>& graveyard, const Cmd& c) {
       break;
     }
     case Cmd::K::BcAvDelay: {
-      BroadcastRt* b = g.broadcast.load(std::memory_order_relaxed);
+      BroadcastRt* b = g.broadcast.load(std::memory_order_acquire);
       if (b) b->avDelay.setTarget(c.x);
       break;
     }
     case Cmd::K::OutStage: {
-      OutputRt* o = c.a < kMaxOutputs ? g.outputs[c.a].load(std::memory_order_relaxed) : nullptr;
+      OutputRt* o = c.a < kMaxOutputs ? g.outputs[c.a].load(std::memory_order_acquire) : nullptr;
       if (o) {
         o->gain.setTarget(c.x);
         o->delay.setTarget(c.y);
@@ -1204,13 +1282,15 @@ void applyCmdToGraph(ConsoleGraph& g, SpscRing<Cmd>& graveyard, const Cmd& c) {
       break;
     }
     case Cmd::K::OutModule: {
-      OutputRt* o = c.a < kMaxOutputs ? g.outputs[c.a].load(std::memory_order_relaxed) : nullptr;
+      OutputRt* o = c.a < kMaxOutputs ? g.outputs[c.a].load(std::memory_order_acquire) : nullptr;
       if (o && c.b < o->chain.size() && c.p) {
         const ModulePod& mp = *static_cast<const ModulePod*>(c.p);
         PatchRt& pr = o->chain[c.b];
         if (pr.kind == "delay") pr.delay.setTarget(mp.delaySec);
         else if (pr.kind == "gain") pr.gain.setTarget(dbToGain(mp.gainDb));
         else if (pr.kind == "limiter") pr.limiter.setParams({mp.thresholdDb, 0.0, 20.0, 0.002, 0.15});
+        pr.wet.setTarget(mp.bypass ? 0.0 : 1.0);
+        pr.dry.setTarget(mp.bypass ? 1.0 : 0.0);
       }
       graveyard.push(c);  // pod consumed (or orphaned); freed off-thread
       break;

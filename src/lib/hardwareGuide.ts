@@ -158,7 +158,7 @@ export const HARDWARE_GUIDE = {
       id: "integration",
       title: "7. Integration with the UDAC console ecosystem",
       paragraphs: [
-        "To the host, UHAC-24 is one class-compliant UAC2 device: the console app's input tabs populate from its 24 inputs (the same reusable preamp/DSP chain), and the DSP master output returns down the same cable into the 8 line outs. Gain, phantom and LINE/INST mode live in hardware and are set from the app through the control link (STM32 → UART → XMOS vendor endpoint → libusb in the Electron host), which is also the hub the phone remote connects to.",
+        "To the host, UHAC-24 is one class-compliant UAC2 device: the console app's input tabs populate from its 24 inputs (the same reusable preamp/DSP chain), and the DSP master output returns down the same cable into the 8 line outs. Hardware gain, phantom and LINE/INST relay control over the XMOS vendor endpoint (STM32 → UART → XMOS → host libusb) is designed into the hardware architecture and planned for a future host driver release (v1 software currently configures audio I/O via OS UAC2 endpoints).",
       ],
       bullets: [
         "24 input tabs ← 24 UAC2 capture channels (native engine device endpoints)",
@@ -258,7 +258,7 @@ export const HARDWARE_GUIDE = {
         { ref: "U2 (sh.5)", part: "W25Q32JV QSPI flash", qty: "1", purpose: "Boot firmware", source: "Mouser/DK", est: "1" },
         { ref: "U1 (sh.8)", part: "STM32G031K8T6", qty: "1", purpose: "Control MCU (I2C master, relays)", source: "Mouser/DK", est: "3" },
         { ref: "U1 (sh.2) ×8", part: "INA217 (SOIC-8/DIP-8)", qty: "8", purpose: "Mic preamps (alt: THAT 1570 set)", source: "Mouser/DK", est: "50" },
-        { ref: "U2 (sh.2/3/6)", part: "OPA1632 fully-diff amp", qty: "24", purpose: "ADC drivers / line out drivers", source: "Mouser/DK", est: "72" },
+        { ref: "U2 (sh.2/3/6)", part: "OPA1632 fully-diff amp", qty: "32", purpose: "ADC drivers (24 in) + line out drivers (8 out)", source: "Mouser/DK", est: "96" },
         { ref: "U5 (sh.7)", part: "LT3045", qty: "1", purpose: "0.8 µV RMS 3V3A LDO", source: "Mouser/DK", est: "8" },
         { ref: "U1 (sh.2)", part: "NE5532 ×4 (spares)", qty: "6", purpose: "Optional buffers/line stages", source: "Local", est: "4" },
       ],
@@ -287,7 +287,7 @@ export const HARDWARE_GUIDE = {
         { ref: "—", part: "Metal-film R kit 1 % (E24)", qty: "1 lot", purpose: "All gain/filter networks", source: "Local", est: "10" },
         { ref: "—", part: "X7R/film caps + low-ESR electrolytics", qty: "1 lot", purpose: "Coupling, decoupling, CRC", source: "Local", est: "15" },
         { ref: "F1/PTC", part: "T2A fuse + MF-R010 ×8", qty: "9", purpose: "Mains + per-channel P48 PTC", source: "Local/Mouser", est: "5" },
-        { ref: "J—", part: "XLR-3F ×8, TRS ×24, USB-B, IEC C14", qty: "33", purpose: "Panel connectors", source: "AliExpress", est: "35" },
+        { ref: "J—", part: "XLR-3F ×8, TRS ×24, USB-B, IEC C14", qty: "34", purpose: "Panel connectors", source: "AliExpress", est: "35" },
         { ref: "SW/ENC", part: "DPST rocker + EC11 ×2 + SSD1306 OLED", qty: "4", purpose: "Front panel", source: "AliExpress", est: "10" },
         { ref: "T1", part: "Custom 60 VA toroid (2×16, 2×9, 1×40 V)", qty: "1", purpose: "Linear supply", source: "Local winder", est: "45" },
         { ref: "—", part: "Chassis steel + hardware", qty: "1", purpose: "Enclosure/shield", source: "Jua kali", est: "40" },
@@ -306,7 +306,7 @@ export const HARDWARE_GUIDE = {
 
   buildStages: [
     { stage: "1", title: "PSU solo", detail: "No loads. Verify ±15.3 V, 5 V0D, 5 V0_RLY, 3V3A, 3V3D, +48 V rails with a DMM; check ripple < 20 mV at full dummy load; earth bond < 0.1 Ω." },
-    { stage: "2", title: "Digital core", detail: "Main board without cards: 3V3 rails, STM32+OLED boot, I2C scan shows 7 addresses (6× PCM1864 + PCM1690), XMOS enumerates as a UAC2 device over USB." },
+    { stage: "2", title: "Digital core", detail: "Main board without cards: 3V3 rails, STM32+OLED boot, I2C scan verifies PCM1690 + PCM1864 bus (note Rev A requires an I2C mux such as TCA9548A for 6× PCM1864 since PCM1864 has 2 hardware address straps), XMOS enumerates as a UAC2 device over USB." },
     { stage: "3", title: "One quad card", detail: "Fit one MIC card. Loopback test: known signal in → record via the console app → check gain relay states and PGA trim; measure channel noise ≤ −105 dBFS idle." },
     { stage: "4", title: "Relay + control link", detail: "Exercise all relay lines from the app (coarse gain, phantom, LINE/INST). Verify phantom soft-charge and PTC protection." },
     { stage: "5", title: "Full array + DAC", detail: "All 6 cards, DAC outputs feeding the 8 line outs. CMRR check (60 dB typ), EIN spot-check ≤ −125 dBu, output level calibration in DSP." },

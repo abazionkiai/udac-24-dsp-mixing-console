@@ -2,6 +2,16 @@
 
 #include <chrono>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <avrt.h>
+#endif
+
+#include "../audio_core/denormal.h"
+
 namespace udac {
 
 using namespace std::chrono;
@@ -46,16 +56,49 @@ void VirtualDevice::stop() {
 }
 
 void VirtualDevice::run() {
+  enableFtzDaz();
+#if defined(_WIN32)
+  DWORD mmcssIdx = 0;
+  HANDLE hMmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &mmcssIdx);
+#if defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+  HANDLE hTimer = CreateWaitableTimerExW(
+      nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+#endif
+#endif
   const auto periodNs = nanoseconds(static_cast<int64_t>(
       1e9 * static_cast<double>(info_.bufferFrames) / static_cast<double>(info_.sampleRate)));
   auto next = steady_clock::now() + periodNs;
   while (running_.load(std::memory_order_relaxed)) {
+#if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+    if (hTimer) {
+      const auto now = steady_clock::now();
+      if (next > now) {
+        const auto rem100ns = duration_cast<nanoseconds>(next - now).count() / 100;
+        if (rem100ns > 0) {
+          LARGE_INTEGER due{};
+          due.QuadPart = -rem100ns;
+          if (SetWaitableTimer(hTimer, &due, 0, nullptr, nullptr, FALSE)) {
+            WaitForSingleObject(hTimer, INFINITE);
+          }
+        }
+      }
+    } else {
+      std::this_thread::sleep_until(next);
+    }
+#else
     std::this_thread::sleep_until(next);
+#endif
     next += periodNs;
     if (steady_clock::now() > next + periodNs) next = steady_clock::now() + periodNs;  // resync
     std::fill(outBuf_.begin(), outBuf_.end(), 0.0f);
     cb_(inPlanes_.data(), outPlanes_.data(), info_.bufferFrames);
   }
+#if defined(_WIN32)
+#if defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+  if (hTimer) CloseHandle(hTimer);
+#endif
+  if (hMmcss) AvRevertMmThreadCharacteristics(hMmcss);
+#endif
 }
 
 std::vector<DeviceInfo> VirtualBackend::enumerate() {

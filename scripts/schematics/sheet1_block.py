@@ -1,6 +1,10 @@
 """UHAC-24 Sheet 1: System block diagram."""
+from pathlib import Path
 import sys
-sys.path.insert(0, '/home/z/my-project/scripts/schematics')
+_HERE = Path(__file__).resolve().parent
+_OUT = _HERE.parents[1] / 'public' / 'hardware'
+_OUT.mkdir(parents=True, exist_ok=True)
+sys.path.insert(0, str(_HERE))
 import schemdraw
 import schemdraw.elements as elm
 from common import begin, titleblock, note, rect, WIRE, NOTE_C
@@ -144,6 +148,6 @@ note(d, (31.4, 5.3), 'steel enclosure = shield,', 7, NOTE_C)
 note(d, (31.4, 4.9), 'bonded to mains earth.', 7, NOTE_C)
 
 titleblock(d, 'SYSTEM BLOCK DIAGRAM', 1, total=8)
-d.save('/home/z/my-project/public/hardware/sheet-01-system.svg')
-d.save('/home/z/my-project/public/hardware/sheet-01-system.png', dpi=110)
+d.save(str(_OUT / 'sheet-01-system.svg'))
+d.save(str(_OUT / 'sheet-01-system.png'), dpi=110)
 print('sheet1 saved, bbox:', d.get_bbox())

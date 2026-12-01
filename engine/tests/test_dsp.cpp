@@ -230,6 +230,25 @@ static void testPanner() {
   p.mono(1.0f, l, r);
   CHECK_NEAR(l, 0.0, 1e-6);
   CHECK_NEAR(r, 1.0, 1e-6);
+  // Stereo panner law (W3C): center preserves L/R separation; hard left/right route cleanly.
+  p.setPan(0.0);
+  for (int i = 0; i < 300; ++i) p.stepQuantum();
+  p.stereo(1.0f, 0.0f, l, r);
+  CHECK_NEAR(l, 1.0, 1e-5);
+  CHECK_NEAR(r, 0.0, 1e-5);
+  p.stereo(0.0f, 1.0f, l, r);
+  CHECK_NEAR(l, 0.0, 1e-5);
+  CHECK_NEAR(r, 1.0, 1e-5);
+  p.setPan(-1.0);
+  for (int i = 0; i < 300; ++i) p.stepQuantum();
+  p.stereo(0.4f, 0.5f, l, r);
+  CHECK_NEAR(l, 0.9, 1e-5);
+  CHECK_NEAR(r, 0.0, 1e-5);
+  p.setPan(1.0);
+  for (int i = 0; i < 300; ++i) p.stepQuantum();
+  p.stereo(0.4f, 0.5f, l, r);
+  CHECK_NEAR(l, 0.0, 1e-5);
+  CHECK_NEAR(r, 0.9, 1e-5);
 }
 
 static void testShapers() {

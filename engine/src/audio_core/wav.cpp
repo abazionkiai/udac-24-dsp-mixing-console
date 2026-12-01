@@ -97,12 +97,20 @@ void putU16(std::vector<uint8_t>& v, uint16_t x) {
 }  // namespace
 
 bool wavReadFile(const std::string& path, WavData& out, std::string& err) {
+  constexpr size_t kMaxWavBytes = 128u * 1024u * 1024u;  // 128 MB safety cap
   FILE* f = std::fopen(path.c_str(), "rb");
   if (!f) { err = "cannot open file"; return false; }
   std::vector<uint8_t> bytes;
   uint8_t chunk[65536];
   size_t r;
-  while ((r = std::fread(chunk, 1, sizeof(chunk), f)) > 0) bytes.insert(bytes.end(), chunk, chunk + r);
+  while ((r = std::fread(chunk, 1, sizeof(chunk), f)) > 0) {
+    if (bytes.size() + r > kMaxWavBytes) {
+      std::fclose(f);
+      err = "wav file exceeds 128 MB limit";
+      return false;
+    }
+    bytes.insert(bytes.end(), chunk, chunk + r);
+  }
   std::fclose(f);
   return wavReadMemory(bytes.data(), bytes.size(), out, err);
 }

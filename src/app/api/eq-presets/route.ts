@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { z } from "zod"
+import { guardApiMutation } from "@/lib/apiGuard"
 import { db } from "@/lib/db"
 import { ensureSeedData } from "@/lib/seed"
 
@@ -20,7 +21,6 @@ const createPresetSchema = z.object({
     .array(z.number().min(-15).max(15))
     .length(31, "bands must contain exactly 31 values"),
   range: z.union([z.literal(12), z.literal(15)]).optional(),
-  category: z.enum(["user", "factory"]).optional(),
 })
 
 export async function GET() {
@@ -43,6 +43,8 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const blocked = guardApiMutation(req)
+  if (blocked) return blocked
   try {
     const body: unknown = await req.json().catch(() => null)
     const parsed = createPresetSchema.safeParse(body)
@@ -53,12 +55,12 @@ export async function POST(req: Request) {
       )
     }
 
-    const { name, description, bands, range, category } = parsed.data
+    const { name, description, bands, range } = parsed.data
     const preset = await db.eqPreset.create({
       data: {
         name,
         description: description ?? undefined,
-        category: category ?? "user",
+        category: "user",
         range: range ?? 12,
         bands: JSON.stringify(bands),
       },

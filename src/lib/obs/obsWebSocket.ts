@@ -108,7 +108,13 @@ class ObsWebSocketService {
     try {
       const u = window.localStorage.getItem(LS_URL);
       if (u) this.url = u;
-      const p = window.localStorage.getItem(LS_PASSWORD);
+      // Never persist OBS WebSocket password to disk (localStorage); keep in
+      // sessionStorage only and purge any legacy localStorage entry.
+      const legacy = window.localStorage.getItem(LS_PASSWORD);
+      if (legacy !== null) {
+        window.localStorage.removeItem(LS_PASSWORD);
+      }
+      const p = window.sessionStorage.getItem(LS_PASSWORD);
       if (p !== null) this.password = p;
     } catch {
       /* storage unavailable */
@@ -148,7 +154,12 @@ class ObsWebSocketService {
     if (password !== undefined) this.password = password;
     try {
       window.localStorage.setItem(LS_URL, this.url);
-      window.localStorage.setItem(LS_PASSWORD, this.password);
+      window.localStorage.removeItem(LS_PASSWORD);
+      if (this.password) {
+        window.sessionStorage.setItem(LS_PASSWORD, this.password);
+      } else {
+        window.sessionStorage.removeItem(LS_PASSWORD);
+      }
     } catch {
       /* ignore */
     }

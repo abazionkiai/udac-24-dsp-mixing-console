@@ -84,21 +84,18 @@ jobs:
 
       - name: Run engined conformance suite
         run: |
+          set -euo pipefail
           cd mini-services/engined
           UDAC_ENGINE_LIB="$GITHUB_WORKSPACE/engine/build/release/libudac_engine.so" \
             bun index.ts > /tmp/engined-ci.log 2>&1 &
           ENG_PID=$!
+          trap 'kill "$ENG_PID" 2>/dev/null || true; cat /tmp/engined-ci.log || true' EXIT
           for i in $(seq 1 40); do
             if curl -sf http://127.0.0.1:3010/health > /dev/null; then break; fi
             sleep 0.5
           done
-          cat /tmp/engined-ci.log
-          curl -sf http://127.0.0.1:3010/health || { kill $ENG_PID; exit 1; }
-          RESULT=0
-          bun test/proto-smoke.mjs || RESULT=$?
-          kill $ENG_PID || true
-          cat /tmp/engined-ci.log
-          exit $RESULT
+          curl -sf http://127.0.0.1:3010/health
+          bun test/proto-smoke.mjs
 
       - name: Upload engine (linux)
         uses: actions/upload-artifact@v4
@@ -131,10 +128,17 @@ jobs:
         working-directory: engine/build/release
         run: ctest -C Release --output-on-failure
 
-      - name: Tool smoke (device enumeration incl. WASAPI)
+      - name: Tool smoke (device enumeration incl. WASAPI + offline render)
         run: |
           engine/build/release/Release/udac_tool.exe devices
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          $wav = Join-Path $env:TEMP "udac-ci-smoke.wav"
+          engine/build/release/Release/udac_tool.exe render 0.25 $wav
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Test-Path $wav) -or (Get-Item $wav).Length -lt 1000) {
+            Write-Error "Rendered smoke WAV missing or empty"
+            exit 1
+          }
 
       - name: Upload engine (windows)
         uses: actions/upload-artifact@v4

@@ -17,6 +17,7 @@ files:
   - main.js
   - preload.js
   - package.json
+  - build/icon.ico
   - "!release"
 
 extraResources:
@@ -29,6 +30,9 @@ extraResources:
     to: app-server/.next/static
   - from: ../public
     to: app-server/public
+  # read-only SQLite template database (copied into userData on first run)
+  - from: ../db/custom.db
+    to: db/custom.db
   # the native audio engine: engined daemon (self-contained executable) +
   # the engine shared library (built by scripts/build-engine.mjs).
   # The Electron shell spawns the daemon with UDAC_ENGINE_LIB pointing at

@@ -14,14 +14,86 @@
  * thread, and the library never calls back into the host.
  */
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
-const PORT = 3010;
+const PORT = Number(process.env.UDAC_ENGINE_PORT) || 3010;
+const HOST = process.env.UDAC_ENGINE_HOST || "127.0.0.1";
 const PROTOCOL = 1;
-const OBS_BRIDGE_PORT = 3031;
-const RECORDINGS_DIR = resolve(import.meta.dir, "../../recordings");
-const STATE_PATH = resolve(import.meta.dir, "state.json");
+const OBS_BRIDGE_PORT = Number(process.env.OBS_BRIDGE_PORT) || 3031;
+const OBS_BRIDGE_TOKEN = process.env.OBS_BRIDGE_TOKEN || "";
+const ENGINE_TOKEN = process.env.UDAC_ENGINE_TOKEN || "";
+
+function tokensMatch(expected: string, candidate: string): boolean {
+  const a = createHash("sha256").update(expected).digest();
+  const b = createHash("sha256").update(candidate).digest();
+  return timingSafeEqual(a, b);
+}
+
+function isAuthorized(req: Request, url: URL): boolean {
+  if (!ENGINE_TOKEN) return true;
+  const auth = req.headers.get("authorization") || "";
+  if (auth.startsWith("Bearer ") && tokensMatch(ENGINE_TOKEN, auth.slice(7))) return true;
+  const qTok = url.searchParams.get("token");
+  if (qTok && tokensMatch(ENGINE_TOKEN, qTok)) return true;
+  return false;
+}
+
+// Inside `bun build --compile` binaries, import.meta.dir points to the virtual
+// `/$bunfs/...` filesystem which is read-only. Honour explicit env dirs first,
+// then fall back to cwd when running compiled, or repo-relative in dev.
+const IS_COMPILED_BUNFS = import.meta.dir.includes("$bunfs");
+const DATA_DIR = process.env.UDAC_DATA_DIR
+  ? resolve(process.env.UDAC_DATA_DIR)
+  : IS_COMPILED_BUNFS
+    ? resolve(process.cwd())
+    : import.meta.dir;
+const RECORDINGS_DIR = process.env.UDAC_RECORDINGS_DIR
+  ? resolve(process.env.UDAC_RECORDINGS_DIR)
+  : IS_COMPILED_BUNFS
+    ? resolve(DATA_DIR, "recordings")
+    : resolve(import.meta.dir, "../../recordings");
+const STATE_PATH = resolve(DATA_DIR, "state.json");
+
+/** Canonical containment check: prevents `..` and symlink traversal escapes. */
+function isUnderDir(baseDir: string, candidatePath: string, mustExist: boolean): string | null {
+  try {
+    mkdirSync(baseDir, { recursive: true });
+    const baseReal = realpathSync(baseDir);
+    const resolved = resolve(candidatePath);
+    const target = mustExist ? realpathSync(resolved) : resolved;
+    const rel = relative(baseReal, target);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+    // For new files (recordStart), also ensure parent directory resolves inside baseReal.
+    if (!mustExist) {
+      const parentDir = resolve(target, "..");
+      mkdirSync(parentDir, { recursive: true });
+      const parentReal = realpathSync(parentDir);
+      const parentRel = relative(baseReal, parentReal);
+      if (parentRel.startsWith("..") || isAbsolute(parentRel)) return null;
+    }
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+/** Allow loopback origins, same-host (gateway), or non-browser (no Origin). */
+function isAllowedOrigin(req: Request): string | null {
+  const origin = req.headers.get("origin");
+  if (!origin) return "";
+  try {
+    const u = new URL(origin);
+    const h = u.hostname;
+    if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]") return origin;
+    const reqHost = req.headers.get("host")?.split(":")[0];
+    if (reqHost && h === reqHost) return origin;
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 // ---------------------------------------------------------------------------
 // Library loading (C ABI v1)
@@ -461,6 +533,7 @@ let bridgeStatus: BridgeStatus = {
   ringMs: 0, sampleRate: null, channels: null,
 };
 let bridgeWs: WebSocket | null = null;
+let bridgeReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let bridgePcmQueue: Int16Array[] = [];
 let bridgeQueuedSamples = 0;
 const FLUSH_SAMPLES = 2048; // interleaved samples per frame (~21 ms @ 48k)
@@ -477,7 +550,12 @@ function connectBridge(): void {
   bridgeWs.binaryType = "arraybuffer";
   bridgeWs.onopen = () => {
     bridgeWs?.send(
-      JSON.stringify({ type: "hello-producer", sampleRate: currentSampleRate, channels: 2 })
+      JSON.stringify({
+        type: "hello-producer",
+        sampleRate: currentSampleRate,
+        channels: 2,
+        ...(OBS_BRIDGE_TOKEN ? { token: OBS_BRIDGE_TOKEN } : {}),
+      })
     );
     bridgeStatus = { ...bridgeStatus, link: "open", sampleRate: currentSampleRate, channels: 2 };
   };
@@ -504,11 +582,20 @@ function connectBridge(): void {
   bridgeWs.onclose = () => {
     bridgeWs = null;
     bridgeStatus = { ...bridgeStatus, link: obsArmed ? "connecting" : "off", producer: false };
-    if (obsArmed) setTimeout(connectBridge, 2000);
+    if (obsArmed && !bridgeReconnectTimer) {
+      bridgeReconnectTimer = setTimeout(() => {
+        bridgeReconnectTimer = null;
+        if (obsArmed) connectBridge();
+      }, 2000);
+    }
   };
 }
 
 function disconnectBridge(): void {
+  if (bridgeReconnectTimer) {
+    clearTimeout(bridgeReconnectTimer);
+    bridgeReconnectTimer = null;
+  }
   const ws = bridgeWs;
   bridgeWs = null;
   bridgePcmQueue = [];
@@ -670,11 +757,13 @@ function handleCommand(ws: import("bun").ServerWebSocket<unknown>, msg: Record<s
         const device = typeof msg.device === "string" ? msg.device : currentDevice;
         const sampleRate = Number(msg.sampleRate) || currentSampleRate;
         const bufferFrames = Number(msg.bufferFrames) || currentBufferFrames;
-        currentDevice = device;
-        currentSampleRate = sampleRate;
-        currentBufferFrames = bufferFrames;
         const r = engine.start(device, sampleRate, bufferFrames);
         if (r.ok) {
+          const st = engine.stats() as { sampleRate?: number };
+          const hl = engine.health() as { device?: string };
+          currentDevice = typeof hl.device === "string" && hl.device ? hl.device : device;
+          currentSampleRate = Number(st.sampleRate) || sampleRate;
+          currentBufferFrames = bufferFrames;
           broadcast({ v: PROTOCOL, ev: "state", ...statePayload() });
           persistEngineState();
         }
@@ -735,18 +824,21 @@ function handleCommand(ws: import("bun").ServerWebSocket<unknown>, msg: Record<s
         return;
       }
       case "loadFile": {
-        // Path policy: only files under the daemon-managed recordings
-        // directory (uploads land there via /upload) are loadable, unless
-        // the operator explicitly opts out for local development.
-        const requested = String(msg.path);
-        const allowed = process.env.UDAC_ENGINE_ALLOW_ANY_PATH === "1" ||
-          (requested.startsWith(RECORDINGS_DIR + "/") || requested.startsWith(RECORDINGS_DIR + "\\"));
-        if (!allowed) {
-          done(false, undefined, `state: path must be under ${RECORDINGS_DIR} (upload via /upload first)`);
+        // Canonical path containment: only existing files inside RECORDINGS_DIR
+        // (uploads land there via /upload) are loadable, unless explicitly opted out.
+        const requested = String(msg.path ?? "");
+        let targetPath: string | null = null;
+        if (process.env.UDAC_ENGINE_ALLOW_ANY_PATH === "1") {
+          targetPath = resolve(requested);
+        } else {
+          targetPath = isUnderDir(RECORDINGS_DIR, requested, true);
+        }
+        if (!targetPath) {
+          done(false, undefined, "state: path must be an existing file under the recordings directory (upload via /upload first)");
           return;
         }
-        const r = engine.loadFile(String(msg.channelId), requested);
-        done(r.ok, { path: requested }, r.error);
+        const r = engine.loadFile(String(msg.channelId), targetPath);
+        done(r.ok, { path: targetPath }, r.error);
         return;
       }
       case "setMonitorSink": {
@@ -780,12 +872,24 @@ function handleCommand(ws: import("bun").ServerWebSocket<unknown>, msg: Record<s
       }
       case "recordStart": {
         mkdirSync(RECORDINGS_DIR, { recursive: true });
-        const path = typeof msg.path === "string" && msg.path
-          ? msg.path
-          : join(RECORDINGS_DIR, `udac-${new Date().toISOString().replace(/[:.]/g, "-")}.wav`);
-        const r = engine.recordStart(path);
-        if (r.ok) lastRecordingPath = path;
-        done(r.ok, { path }, r.error);
+        let recPath: string | null;
+        if (typeof msg.path === "string" && msg.path) {
+          recPath = process.env.UDAC_ENGINE_ALLOW_ANY_PATH === "1"
+            ? resolve(msg.path)
+            : isUnderDir(RECORDINGS_DIR, msg.path, false);
+          if (!recPath) {
+            done(false, undefined, "state: recording path must stay inside the recordings directory");
+            return;
+          }
+        } else {
+          recPath = join(RECORDINGS_DIR, `udac-${new Date().toISOString().replace(/[:.]/g, "-")}.wav`);
+        }
+        const r = engine.recordStart(recPath);
+        if (r.ok) {
+          lastRecordingPath = recPath;
+          broadcast({ v: PROTOCOL, ev: "state", ...statePayload() });
+        }
+        done(r.ok, r.ok ? { path: recPath } : undefined, r.error);
         return;
       }
       case "recordStop":
@@ -818,25 +922,64 @@ function handleCommand(ws: import("bun").ServerWebSocket<unknown>, msg: Record<s
 }
 
 const server = Bun.serve({
+  hostname: HOST,
   port: PORT,
-  fetch(req: Request, srv: import("bun").Server): Response | Promise<Response | undefined> | undefined {
+  fetch(req: Request, srv: import("bun").Server<undefined>): Response | Promise<Response | undefined> | undefined {
     const url = new URL(req.url);
+    const allowedOrigin = isAllowedOrigin(req);
+    const corsHeaders: Record<string, string> = {
+      ...(allowedOrigin ? { "access-control-allow-origin": allowedOrigin, vary: "Origin" } : {}),
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+      "access-control-allow-headers": "content-type, authorization",
+    };
+
+    if (req.method === "OPTIONS") {
+      if (allowedOrigin === null) return new Response("forbidden origin", { status: 403 });
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+
     // WebSocket upgrade for any path (the gateway always uses /).
-    if (req.headers.get("upgrade") === "websocket" || url.pathname === "/ws") {
+    // Reject cross-site browser origins (CSWSH) and unauthorized tokens.
+    if (req.headers.get("upgrade")?.toLowerCase() === "websocket" || url.pathname === "/ws") {
+      if (allowedOrigin === null) return new Response("forbidden origin", { status: 403 });
+      if (!isAuthorized(req, url)) return new Response("unauthorized", { status: 401 });
       if (srv.upgrade(req)) return;
       return new Response("upgrade failed", { status: 400 });
     }
+
+    if (allowedOrigin === null) {
+      return new Response(JSON.stringify({ ok: false, error: "forbidden origin" }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
     const json = (body: unknown, status = 200) =>
       new Response(JSON.stringify(body), {
-        status, headers: { "content-type": "application/json" },
+        status,
+        headers: { "content-type": "application/json", ...corsHeaders },
       });
 
+    if (url.pathname === "/health") {
+      return json({
+        ok: true,
+        engine: ENGINE_VERSION,
+        abi: ABI_VERSION,
+        protocol: PROTOCOL,
+        running: engine.running(),
+        ...(isAuthorized(req, url) ? { device: currentDevice } : {}),
+      });
+    }
+
+    if (!isAuthorized(req, url)) {
+      return json({ ok: false, error: "unauthorized" }, 401);
+    }
+
     switch (url.pathname) {
-      case "/health":
-        return json({
-          ok: true, engine: ENGINE_VERSION, abi: ABI_VERSION, protocol: PROTOCOL,
-          running: engine.running(), device: currentDevice,
-        });
+      case "/shutdown":
+        if (req.method !== "POST") return json({ ok: false, error: "parse: POST required" }, 405);
+        setTimeout(shutdown, 10);
+        return json({ ok: true });
       case "/devices":
         return json({ devices: engine.devices() });
       case "/snapshot":
@@ -867,12 +1010,22 @@ const server = Bun.serve({
             const file = form.get("file");
             if (!(file instanceof File)) return json({ ok: false, error: "parse: multipart field 'file' required" }, 400);
             if (file.size > 64 * 1024 * 1024) return json({ ok: false, error: "parse: file too large (64 MB cap)" }, 400);
+            const raw = new Uint8Array(await file.arrayBuffer());
+            // Verify RIFF/WAVE magic header (protocol v1: WAV only).
+            if (
+              raw.length < 12 ||
+              raw[0] !== 0x52 || raw[1] !== 0x49 || raw[2] !== 0x46 || raw[3] !== 0x46 ||
+              raw[8] !== 0x57 || raw[9] !== 0x41 || raw[10] !== 0x56 || raw[11] !== 0x45
+            ) {
+              return json({ ok: false, error: "parse: only RIFF/WAVE (.wav) files are accepted" }, 400);
+            }
             const dir = join(RECORDINGS_DIR, "uploads");
             mkdirSync(dir, { recursive: true });
-            const safe = file.name.replace(/[^A-Za-z0-9._-]/g, "_").slice(-80) || "upload.wav";
-            const path = join(dir, `${Date.now()}-${safe}`);
-            writeFileSync(path, new Uint8Array(await file.arrayBuffer()));
-            return json({ ok: true, path });
+            const base = file.name.replace(/[^A-Za-z0-9._-]/g, "_").slice(-80) || "upload.wav";
+            const safe = base.toLowerCase().endsWith(".wav") ? base : `${base}.wav`;
+            const target = join(dir, `${Date.now()}-${safe}`);
+            writeFileSync(target, raw);
+            return json({ ok: true, path: target });
           } catch (e) {
             return json({ ok: false, error: `parse: ${(e as Error).message}` }, 400);
           }
@@ -880,13 +1033,19 @@ const server = Bun.serve({
       }
       case "/recording/latest": {
         try {
-          const dir = RECORDINGS_DIR;
-          const wavs = readdirSync(dir).filter((f) => f.endsWith(".wav")).sort();
-          if (!wavs.length) return new Response("no recordings", { status: 404 });
-          const buf = readFileSync(join(dir, wavs[wavs.length - 1]));
-          return new Response(buf, { headers: { "content-type": "audio/wav" } });
+          let target: string | null = null;
+          if (!engine.recording() && lastRecordingPath && existsSync(lastRecordingPath)) {
+            target = lastRecordingPath;
+          } else {
+            const wavs = readdirSync(RECORDINGS_DIR).filter((f) => f.endsWith(".wav")).sort();
+            if (wavs.length) target = join(RECORDINGS_DIR, wavs[wavs.length - 1]);
+          }
+          if (!target) return new Response("no recordings", { status: 404, headers: corsHeaders });
+          return new Response(Bun.file(target), {
+            headers: { "content-type": "audio/wav", ...corsHeaders },
+          });
         } catch {
-          return new Response("no recordings", { status: 404 });
+          return new Response("no recordings", { status: 404, headers: corsHeaders });
         }
       }
       default:
@@ -907,13 +1066,18 @@ const server = Bun.serve({
         ws.send(JSON.stringify({ v: PROTOCOL, ev: "unknown", about: "binary frames are not commands" }));
         return;
       }
-      let msg: Record<string, unknown>;
+      let parsed: unknown;
       try {
-        msg = JSON.parse(message) as Record<string, unknown>;
+        parsed = JSON.parse(message);
       } catch {
         ws.send(JSON.stringify({ v: PROTOCOL, ev: "unknown", about: "invalid JSON" }));
         return;
       }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        ws.send(JSON.stringify({ v: PROTOCOL, ev: "unknown", about: "message must be a JSON object" }));
+        return;
+      }
+      const msg = parsed as Record<string, unknown>;
       if (msg.v !== PROTOCOL) {
         // Frozen contract: refuse unknown major versions with an error and
         // close the socket (protocol v1 "Versioning").
@@ -943,8 +1107,14 @@ currentDevice = persisted.device;
 currentSampleRate = persisted.sampleRate;
 currentBufferFrames = persisted.bufferFrames;
 if (persisted.config) {
-  engine.create(JSON.stringify(persisted.config));
-  currentConfig = persisted.config;
+  try {
+    engine.create(JSON.stringify(persisted.config));
+    currentConfig = persisted.config;
+  } catch (e) {
+    console.warn(`engined: failed to restore persisted state (${(e as Error).message}); starting fresh`);
+    engine.create();
+    currentConfig = null;
+  }
 } else {
   engine.create();
 }
@@ -954,10 +1124,16 @@ if (persisted.config) {
 // the platform default output (the engine resolves it; the virtual fallback
 // is logged by the engine itself).
 const boot = engine.start(currentDevice, currentSampleRate, currentBufferFrames);
+if (boot.ok) {
+  const st = engine.stats() as { sampleRate?: number };
+  const hl = engine.health() as { device?: string };
+  if (typeof hl.device === "string" && hl.device) currentDevice = hl.device;
+  if (Number(st.sampleRate) > 0) currentSampleRate = Number(st.sampleRate);
+}
 console.log(
-  `engined: UDAC engine ${ENGINE_VERSION} (ABI ${ABI_VERSION}) on :${PORT} — ` +
+  `engined: UDAC engine ${ENGINE_VERSION} (ABI ${ABI_VERSION}) on ${HOST}:${PORT} — ` +
   `protocol v${PROTOCOL}, start=${boot.ok ? "ok" : `failed: ${boot.error}`}, ` +
-  `state=${persisted.config ? "restored" : "fresh"}`
+  `state=${currentConfig ? "restored" : "fresh"}`
 );
 
 function shutdown() {

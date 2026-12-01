@@ -1,6 +1,6 @@
-// TDF2 biquad with double-precision RBJ coefficient design (the exact math the
-// legacy engine relied on via BiquadFilterNode; ADR-0005). Coefficients are
-// refreshed per render quantum by the caller; the state is float.
+// TDF2 biquad with double-precision RBJ coefficient design and double-precision
+// delay state (superior low-frequency numerical accuracy and modulation stability;
+// ADR-0005). Coefficients are refreshed per render quantum by the caller.
 #pragma once
 
 #include <vector>
@@ -32,21 +32,21 @@ BiquadCoeffs designBiquad(FilterType type, double freq, double q, double gainDb,
 class Biquad {
  public:
   void setCoeffs(const BiquadCoeffs& c) { c_ = c; }
-  void reset() { w1_ = w2_ = 0.0f; }
+  void reset() { s1_ = s2_ = 0.0; }
   BiquadCoeffs coeffs() const { return c_; }
 
-  inline float process(float x) {
-    const float w0 = x - static_cast<float>(c_.a1) * w1_ - static_cast<float>(c_.a2) * w2_;
-    const float y = static_cast<float>(c_.b0) * w0 + static_cast<float>(c_.b1) * w1_ +
-                    static_cast<float>(c_.b2) * w2_;
-    w2_ = w1_;
-    w1_ = w0;
-    return y;
+  // Transposed Direct Form II (double-precision state).
+  inline float process(float xf) {
+    const double x = static_cast<double>(xf);
+    const double y = c_.b0 * x + s1_;
+    s1_ = c_.b1 * x - c_.a1 * y + s2_;
+    s2_ = c_.b2 * x - c_.a2 * y;
+    return static_cast<float>(y);
   }
 
  private:
   BiquadCoeffs c_;
-  float w1_ = 0.0f, w2_ = 0.0f;
+  double s1_ = 0.0, s2_ = 0.0;
 };
 
 // Two-channel biquad (stereo strips / buses).

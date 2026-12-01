@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { z } from "zod"
+import { guardApiMutation } from "@/lib/apiGuard"
 import { db } from "@/lib/db"
 import { ensureSeedData } from "@/lib/seed"
 
@@ -17,8 +18,8 @@ const postSessionSchema = z.object({
   name: z.string().min(1).max(120).optional(),
   state: z
     .unknown()
-    .refine((v) => typeof v === "object" && v !== null, {
-      message: "state must be an object",
+    .refine((v) => typeof v === "object" && v !== null && !Array.isArray(v), {
+      message: "state must be a JSON object",
     }),
 })
 
@@ -43,6 +44,8 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const blocked = guardApiMutation(req)
+  if (blocked) return blocked
   try {
     const body: unknown = await req.json().catch(() => null)
     const parsed = postSessionSchema.safeParse(body)

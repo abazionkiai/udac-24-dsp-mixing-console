@@ -19,22 +19,35 @@ class StereoPanner {
   void setPan(double p) { pan_.setTarget(clampv(p, -1.0, 1.0)); }
   void stepQuantum() {
     pan_.stepN(kQuantum);
-    const double theta = (clampv(pan_.current(), -1.0, 1.0) + 1.0) * 0.5 * (kPi / 2.0);
+    const double p = clampv(pan_.current(), -1.0, 1.0);
+    panVal_ = p;
+    const double theta = (p + 1.0) * 0.5 * (kPi / 2.0);
     cos_ = std::cos(theta);
     sin_ = std::sin(theta);
+    // W3C Web Audio StereoPannerNode stereo angles.
+    const double x = (p <= 0.0 ? (p + 1.0) : p) * (kPi / 2.0);
+    stCos_ = std::cos(x);
+    stSin_ = std::sin(x);
   }
   inline void mono(float x, float& outL, float& outR) const {
     outL = static_cast<float>(static_cast<double>(x) * cos_);
     outR = static_cast<float>(static_cast<double>(x) * sin_);
   }
   inline void stereo(float inL, float inR, float& outL, float& outR) const {
-    outL = static_cast<float>(static_cast<double>(inL) * cos_ + static_cast<double>(inR) * sin_);
-    outR = static_cast<float>(static_cast<double>(inR) * cos_ + static_cast<double>(inL) * sin_);
+    if (panVal_ <= 0.0) {
+      outL = static_cast<float>(static_cast<double>(inL) + static_cast<double>(inR) * stCos_);
+      outR = static_cast<float>(static_cast<double>(inR) * stSin_);
+    } else {
+      outL = static_cast<float>(static_cast<double>(inL) * stCos_);
+      outR = static_cast<float>(static_cast<double>(inR) + static_cast<double>(inL) * stSin_);
+    }
   }
 
  private:
   Smoother pan_;
+  double panVal_ = 0.0;
   double cos_ = 1.0, sin_ = 0.0;
+  double stCos_ = 0.0, stSin_ = 1.0;
 };
 
 }  // namespace udac

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { z } from "zod"
+import { guardApiMutation } from "@/lib/apiGuard"
 import { db } from "@/lib/db"
 
 export const dynamic = "force-dynamic"
@@ -24,6 +25,8 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const blocked = guardApiMutation(req)
+  if (blocked) return blocked
   try {
     const body: unknown = await req.json().catch(() => null)
     const parsed = createEventSchema.safeParse(body)

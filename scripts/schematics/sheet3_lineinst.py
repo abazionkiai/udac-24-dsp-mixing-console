@@ -1,6 +1,10 @@
 """UHAC-24 Sheet 3: LINE/INST-4 quad card (channel 1 of 4, x4 cards = CH 9-24)."""
+from pathlib import Path
 import sys
-sys.path.insert(0, '/home/z/my-project/scripts/schematics')
+_HERE = Path(__file__).resolve().parent
+_OUT = _HERE.parents[1] / 'public' / 'hardware'
+_OUT.mkdir(parents=True, exist_ok=True)
+sys.path.insert(0, str(_HERE))
 import schemdraw
 import schemdraw.elements as elm
 from common import (begin, titleblock, note, rect, flag, net_left, net_right,
@@ -230,6 +234,6 @@ note(d, (4.2, 1.3), 'Main-board AIN network: 1uF + 470R + 1nF + BAV199 clamps ->
 note(d, (4.2, 0.75), 'TS plugs: ring = ground at jack normal; TRS balanced plugs keep true balanced.', 7, NOTE_C)
 
 titleblock(d, 'LINE/INST-4 QUAD CARD (CH 1/4)', 3, total=8)
-d.save('/home/z/my-project/public/hardware/sheet-03-lineinst-card.svg')
-d.save('/home/z/my-project/public/hardware/sheet-03-lineinst-card.png', dpi=110)
+d.save(str(_OUT / 'sheet-03-lineinst-card.svg'))
+d.save(str(_OUT / 'sheet-03-lineinst-card.png'), dpi=110)
 print('sheet3 bbox:', d.get_bbox())

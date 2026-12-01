@@ -52,6 +52,7 @@ void AnalysisEngine::tick(uint64_t nowNs) {
     analysePcmBlock(tmp_.data(), 2048, lv);
     mf.chDrive[s][0] = lv.peak; mf.chDrive[s][1] = lv.rms;
     mf.chGr[s] = ch->comp.reductionDb();
+    mf.chClip[s] = (mf.chIn[s][0] >= 0.995 || mf.chOut[s][0] >= 0.995) ? 1.0 : 0.0;
     nCh = s + 1;
   }
   mf.nCh = nCh;
@@ -203,6 +204,8 @@ void AnalysisEngine::computeBandEnergy(const TapRing& ring, GuardPod& out) {
   Fft::magnitudeSpectrum(tmp_.data(), 8192, fftMag_);
   const double binHz = sr_ / 8192.0;
   const size_t binCount = 4096;
+  // Single-sided coherent-gain normalization for 8192-pt Blackman window.
+  const double scale = 2.0 / (0.42 * 8192.0);
   for (size_t i = 0; i < kGeqBands; ++i) {
     const double lo = i == 0 ? 8.0 : std::sqrt(kGeqBandFreqs[i - 1] * kGeqBandFreqs[i]);
     const double hi = i == kGeqBands - 1 ? sr_ / 2.0 : std::sqrt(kGeqBandFreqs[i] * kGeqBandFreqs[i + 1]);
@@ -210,7 +213,8 @@ void AnalysisEngine::computeBandEnergy(const TapRing& ring, GuardPod& out) {
     const size_t k1 = std::min(binCount - 1, static_cast<size_t>(std::ceil(hi / binHz)));
     double energy = 0.0;
     for (size_t k = k0; k <= k1 && k < fftMag_.size(); ++k) {
-      const double db = clampv(20.0 * std::log10(std::max(fftMag_[k], 1e-30)), -160.0, 0.0);
+      const double a = fftMag_[k] * scale;
+      const double db = clampv(20.0 * std::log10(std::max(a, 1e-30)), -160.0, 0.0);
       energy += std::pow(10.0, db / 10.0);
     }
     out.bandEnergyDb[i] = energy > 0.0 ? clampv(10.0 * std::log10(energy), -120.0, 12.0) : -120.0;

@@ -663,7 +663,7 @@ export const useConsole = create<ConsoleState>((set, get) => ({
 
   availableOutputs: [],
   monitorOutputId: null,
-  outputSinkSupported: false,
+  outputSinkSupported: true,
   monitorMuted: false,
 
   obsTapOn: false,
@@ -704,7 +704,35 @@ export const useConsole = create<ConsoleState>((set, get) => ({
       if (!running && get().engineStarted) set({ engineStarted: false });
     };
     try {
-      await eng.start();
+      const ok = await eng.start();
+      if (!ok) {
+        set({ engineStarted: false });
+        get().pushLog("error", "engine", "Audio engine daemon (engined :3010) is offline or failed to start");
+        return;
+      }
+      // Hydrate from engined's persisted snapshot (ADR-0001) when the UI starts
+      // blank so clicking START ENGINE preserves restored channels instead of wiping them.
+      if (get().channels.length === 0) {
+        const restored = await eng.fetchSnapshot();
+        if (restored && Array.isArray(restored.channels) && restored.channels.length > 0) {
+          const clean = sanitizeConfig(restored as Partial<SerializedConsole>);
+          set((s) => ({
+            channels: clean.channels ?? s.channels,
+            buses: clean.buses ?? s.buses,
+            geqInstances: clean.geqInstances ?? s.geqInstances,
+            crossover: clean.crossover ?? s.crossover,
+            master: clean.master ?? s.master,
+            outputs: clean.outputs ?? s.outputs,
+            intelligence: clean.intelligence ?? s.intelligence,
+            broadcastDsp: clean.broadcastDsp ?? s.broadcastDsp,
+            selectedChannel: clean.channels?.[0]?.id ?? s.selectedChannel,
+            selectedGeq: clean.geqInstances?.some((g) => g.id === s.selectedGeq)
+              ? s.selectedGeq
+              : (clean.geqInstances?.[0]?.id ?? s.selectedGeq),
+          }));
+          get().pushLog("info", "engine", `Restored ${get().channels.length} channel(s) from engine daemon state`);
+        }
+      }
       engineApplyAll(get().config(), false);
       set({ engineStarted: true });
       // enumerate live inputs with permission (engine start is a user gesture),
@@ -757,10 +785,14 @@ export const useConsole = create<ConsoleState>((set, get) => ({
     // populate: one channel per unassigned live input, named from the device
     const s = get();
     const taken = new Set(s.channels.map((c) => c.inputDeviceId).filter((v): v is string => !!v));
+    let nextIdx = s.channels.reduce((max, c) => {
+      const m = /^ch(\d+)$/.exec(c.id);
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, s.channels.length);
     const additions: ChannelCfg[] = [];
     for (const d of devices_) {
       if (taken.has(d.deviceId)) continue;
-      const idx = s.channels.length + additions.length;
+      const idx = nextIdx++;
       additions.push(
         mkChannel(idx, deriveChannelName(d.label, additions.length + 1), {
           source: "live",
@@ -962,12 +994,20 @@ export const useConsole = create<ConsoleState>((set, get) => ({
     const s = get();
     const ch = s.channels.find((c) => c.id === id);
     if (!ch || ch.phantom48 === on) return;
+    if (on && ch.inputClass !== "mic" && !(ch.inputClass === "di" && ch.diOn)) {
+      get().pushLog(
+        "warn",
+        "preamp",
+        `48 V refused on ${ch.id.toUpperCase()} — phantom power is only valid on MIC inputs or an active DI box`
+      );
+      return;
+    }
     s.updateChannel(id, { phantom48: on });
     if (on) {
       get().pushLog(
         "warn",
         "preamp",
-        `48 V engaged on ${ch.id.toUpperCase()} — advisory: phantom power must be supplied by the audio interface hardware; browsers cannot switch it`
+        `48 V engaged on ${ch.id.toUpperCase()} — advisory: phantom power must be supplied by the audio interface hardware`
       );
     } else {
       get().pushLog("info", "preamp", `48 V released on ${ch.id.toUpperCase()}`);
@@ -976,8 +1016,11 @@ export const useConsole = create<ConsoleState>((set, get) => ({
 
   addChannel: () => {
     const s = get();
-    const idx = s.channels.length;
-    const ch = mkChannel(idx, "OPEN", { sends: mkSends(s.buses) });
+    const maxNum = s.channels.reduce((acc, c) => {
+      const m = /^ch(\d+)$/i.exec(c.id);
+      return m ? Math.max(acc, Number(m[1])) : acc;
+    }, s.channels.length);
+    const ch = mkChannel(maxNum, "OPEN", { sends: mkSends(s.buses) });
     set({
       channels: [...s.channels, ch],
       selectedChannel: ch.id,
@@ -1245,6 +1288,8 @@ export const useConsole = create<ConsoleState>((set, get) => ({
       syncRevision: s.syncRevision + 1,
       lastOrigin: "geq",
     });
+    const inst = get().geqInstances.find((g) => g.id === id);
+    if (inst) getEngine().applyGeq(id, inst.bands, inst.bypass, range);
   },
 
   setGeqBypass: (id, bypass) => {
@@ -1379,7 +1424,11 @@ export const useConsole = create<ConsoleState>((set, get) => ({
 
   addOutput: () => {
     const s = get();
-    const n = s.outputs.length + 1;
+    const maxNum = s.outputs.reduce((acc, o) => {
+      const m = /^OUT(\d+)$/i.exec(o.id);
+      return m ? Math.max(acc, Number(m[1])) : acc;
+    }, s.outputs.length);
+    const n = maxNum + 1;
     set({
       outputs: [
         ...s.outputs,
@@ -1388,6 +1437,8 @@ export const useConsole = create<ConsoleState>((set, get) => ({
       syncRevision: s.syncRevision + 1,
       lastOrigin: "outputs",
     });
+    const eng = getEngine();
+    if (eng.isStarted) eng.syncOutputHardware(get().outputs);
   },
 
   removeOutput: (id) => {
@@ -1407,7 +1458,10 @@ export const useConsole = create<ConsoleState>((set, get) => ({
         if (!stillUsed && get().geqInstances.length > 1) get().removeGeq(m.eqId);
       }
     }
-    set({ outputs: s.outputs.filter((o) => o.id !== id), syncRevision: s.syncRevision + 1, lastOrigin: "outputs" });
+    const fresh = get();
+    set({ outputs: fresh.outputs.filter((o) => o.id !== id), syncRevision: fresh.syncRevision + 1, lastOrigin: "outputs" });
+    const eng = getEngine();
+    if (eng.isStarted) eng.syncOutputHardware(get().outputs);
   },
 
   // -------------------------------------------------------------------------
@@ -1427,9 +1481,10 @@ export const useConsole = create<ConsoleState>((set, get) => ({
       eqId = get().addGeq(`${out.name} EQ`);
     }
     const mod = defaultPatchModule(kind, eqId);
+    const fresh = get();
     set({
-      outputs: s.outputs.map((o) => (o.id === outputId ? { ...o, chain: [...o.chain, mod] } : o)),
-      syncRevision: s.syncRevision + 1,
+      outputs: fresh.outputs.map((o) => (o.id === outputId ? { ...o, chain: [...o.chain, mod] } : o)),
+      syncRevision: fresh.syncRevision + 1,
       lastOrigin: "routing",
     });
     const eng = getEngine();
@@ -1669,8 +1724,6 @@ export const useConsole = create<ConsoleState>((set, get) => ({
       peqBands: defaultPeqBands(),
       compOn: false,
       comp: defaultComp(),
-      fader: 0,
-      pan: 0,
     }));
     const geqInstances = s.geqInstances.map((g) => ({
       ...g,
@@ -1680,11 +1733,14 @@ export const useConsole = create<ConsoleState>((set, get) => ({
       presetName: null,
       presetModified: false,
     }));
+    const safeMasterGeqId = geqInstances.some((g) => g.id === s.master.masterGeqId)
+      ? s.master.masterGeqId
+      : (geqInstances[0]?.id ?? "");
     set({
       channels,
       geqInstances,
       crossover: DEFAULT_XOVER,
-      master: DEFAULT_MASTER,
+      master: { ...DEFAULT_MASTER, masterGeqId: safeMasterGeqId },
       intelligence: { ...defaultIntelligence(), manualChannelGain: {} },
       activePresetId: null,
       restoreUndo: undo,

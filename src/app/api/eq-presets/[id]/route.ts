@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { z } from "zod"
+import { guardApiMutation } from "@/lib/apiGuard"
 import { db } from "@/lib/db"
 
 export const dynamic = "force-dynamic"
@@ -24,7 +25,28 @@ const updatePresetSchema = z.object({
 
 type RouteContext = { params: Promise<{ id: string }> }
 
+export async function GET(_req: Request, { params }: RouteContext) {
+  try {
+    const { id } = await params
+    const preset = await db.eqPreset.findUnique({ where: { id } })
+    if (!preset) {
+      return NextResponse.json({ error: "EQ preset not found" }, { status: 404 })
+    }
+    return NextResponse.json({
+      preset: { ...preset, bands: tryParseJson<number[]>(preset.bands, []) },
+    })
+  } catch (error) {
+    console.error("GET /api/eq-presets/[id] failed:", error)
+    return NextResponse.json(
+      { error: "Failed to load EQ preset" },
+      { status: 500 },
+    )
+  }
+}
+
 export async function PUT(req: Request, { params }: RouteContext) {
+  const blocked = guardApiMutation(req)
+  if (blocked) return blocked
   try {
     const { id } = await params
     const body: unknown = await req.json().catch(() => null)
@@ -39,6 +61,12 @@ export async function PUT(req: Request, { params }: RouteContext) {
     const existing = await db.eqPreset.findUnique({ where: { id } })
     if (!existing) {
       return NextResponse.json({ error: "EQ preset not found" }, { status: 404 })
+    }
+    if (existing.category === "factory") {
+      return NextResponse.json(
+        { error: "Factory presets are locked" },
+        { status: 403 },
+      )
     }
 
     const { name, description, bands, range } = parsed.data
@@ -66,7 +94,9 @@ export async function PUT(req: Request, { params }: RouteContext) {
   }
 }
 
-export async function DELETE(_req: Request, { params }: RouteContext) {
+export async function DELETE(req: Request, { params }: RouteContext) {
+  const blocked = guardApiMutation(req)
+  if (blocked) return blocked
   try {
     const { id } = await params
     const preset = await db.eqPreset.findUnique({ where: { id } })

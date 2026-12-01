@@ -16,7 +16,7 @@
  * Usage: node scripts/build-engine.mjs [--no-cmake]   (--no-cmake: only the
  * daemon + copy, for iterating on the daemon with an existing engine build)
  */
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -27,6 +27,8 @@ const distDir = join(engineDir, "dist");
 
 const runCmake = !process.argv.includes("--no-cmake");
 const isWin = process.platform === "win32";
+const isMac = process.platform === "darwin";
+const libName = isWin ? "udac_engine.dll" : isMac ? "libudac_engine.dylib" : "libudac_engine.so";
 
 function log(step, msg) {
   console.log(`[build-engine] ${step}: ${msg}`);
@@ -35,17 +37,16 @@ function log(step, msg) {
 // 1. Native engine (CMake Release).
 if (runCmake) {
   log("cmake", `configuring ${buildDir}`);
-  execSync(
-    `cmake -S "${engineDir}" -B "${buildDir}" -DCMAKE_BUILD_TYPE=Release${isWin ? " -DUDAC_ENABLE_WASAPI=ON" : ""}`,
-    { stdio: "inherit" }
-  );
+  const cmakeArgs = ["-S", engineDir, "-B", buildDir, "-DCMAKE_BUILD_TYPE=Release"];
+  if (isWin) cmakeArgs.push("-DUDAC_ENABLE_WASAPI=ON");
+  execFileSync("cmake", cmakeArgs, { stdio: "inherit" });
   log("cmake", "building");
-  execSync(`cmake --build "${buildDir}" --config Release -j`, { stdio: "inherit" });
+  execFileSync("cmake", ["--build", buildDir, "--config", "Release", "-j"], { stdio: "inherit" });
 }
 
 const libCandidates = isWin
-  ? [join(buildDir, "Release", "udac_engine.dll"), join(buildDir, "udac_engine.dll")]
-  : [join(buildDir, "libudac_engine.so")];
+  ? [join(buildDir, "Release", libName), join(buildDir, libName)]
+  : [join(buildDir, libName)];
 const lib = libCandidates.find((p) => existsSync(p));
 if (!lib) {
   console.error(
@@ -55,14 +56,40 @@ if (!lib) {
   process.exit(1);
 }
 
-// 2. engined daemon as a self-contained executable.
-log("engined", "compiling (bun build --compile)");
-execSync(`bun build "${join(root, "mini-services", "engined", "index.ts")}" --compile --outfile "${join(distDir, isWin ? "engined.exe" : "engined")}"`, {
-  stdio: "inherit",
-});
-
-// 3. Ship the native library beside the daemon.
+// 2. Ensure distDir exists BEFORE compiling engined (fresh checkouts lack it).
 mkdirSync(distDir, { recursive: true });
-cpSync(lib, join(distDir, isWin ? "udac_engine.dll" : "libudac_engine.so"));
+
+// 3. engined daemon + obs-bridge as self-contained executables.
+log("engined", "compiling (bun build --compile)");
+execFileSync(
+  "bun",
+  [
+    "build",
+    join(root, "mini-services", "engined", "index.ts"),
+    "--compile",
+    "--outfile",
+    join(distDir, isWin ? "engined.exe" : "engined"),
+  ],
+  { stdio: "inherit", shell: isWin }
+);
+
+const obsSrc = join(root, "mini-services", "obs-bridge", "index.ts");
+if (existsSync(obsSrc)) {
+  log("obs-bridge", "compiling (bun build --compile)");
+  execFileSync(
+    "bun",
+    [
+      "build",
+      obsSrc,
+      "--compile",
+      "--outfile",
+      join(distDir, isWin ? "obs-bridge.exe" : "obs-bridge"),
+    ],
+    { stdio: "inherit", shell: isWin }
+  );
+}
+
+// 4. Ship the native library beside the daemon.
+cpSync(lib, join(distDir, libName));
 log("dist", `engine library copied from ${lib}`);
 log("done", distDir);

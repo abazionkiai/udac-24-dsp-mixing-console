@@ -61,22 +61,33 @@ inline constexpr double kGeqQ = 4.318;
 // ---- Tap ring (AnalyserNode-style window, audio-writer / analysis-reader) ----
 struct TapRing {
   std::vector<float> buf;
-  size_t pos = 0;
-  void init(size_t n) { buf.assign(n, 0.0f); pos = 0; }
+  std::atomic<size_t> pos{0};
+  TapRing() = default;
+  TapRing(TapRing&& o) noexcept
+      : buf(std::move(o.buf)), pos(o.pos.load(std::memory_order_relaxed)) {}
+  TapRing& operator=(TapRing&& o) noexcept {
+    buf = std::move(o.buf);
+    pos.store(o.pos.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    return *this;
+  }
+  void init(size_t n) { buf.assign(n, 0.0f); pos.store(0, std::memory_order_relaxed); }
   inline void push(const float* x, uint32_t n) {
     const size_t N = buf.size();
     if (N == 0) return;
+    size_t p = pos.load(std::memory_order_relaxed);
     for (uint32_t i = 0; i < n; ++i) {
-      buf[pos] = x[i];
-      pos = (pos + 1) % N;
+      buf[p] = x[i];
+      p = (p + 1) % N;
     }
+    pos.store(p, std::memory_order_release);
   }
   // Copy the most recent n samples (n <= N) in chronological order.
   void copyLastN(float* dst, size_t n) const {
     const size_t N = buf.size();
     if (N == 0 || n == 0) return;
     if (n > N) n = N;
-    const size_t start = (pos + N - n) % N;
+    const size_t p = pos.load(std::memory_order_acquire);
+    const size_t start = (p + N - n) % N;
     for (size_t i = 0; i < n; ++i) dst[i] = buf[(start + i) % N];
   }
   size_t size() const { return buf.size(); }
@@ -124,14 +135,13 @@ struct GeqInsert {
   }
   // Coefficients are recomputed per quantum from the smoothed gain values.
   std::array<BiquadCoeffs, kGeqBands> bandCoeffs_{};
-  std::array<std::pair<float, float>, kGeqBands> stateL_{}, stateR_{};  // w1,w2
-  static inline float runBiquad(const BiquadCoeffs& c, std::pair<float, float>& s, float x) {
-    const float w0 = x - static_cast<float>(c.a1) * s.first - static_cast<float>(c.a2) * s.second;
-    const float y = static_cast<float>(c.b0) * w0 + static_cast<float>(c.b1) * s.first +
-                    static_cast<float>(c.b2) * s.second;
-    s.second = s.first;
-    s.first = w0;
-    return y;
+  std::array<std::pair<double, double>, kGeqBands> stateL_{}, stateR_{};  // TDF2 s1,s2
+  static inline float runBiquad(const BiquadCoeffs& c, std::pair<double, double>& s, float xf) {
+    const double x = static_cast<double>(xf);
+    const double y = c.b0 * x + s.first;
+    s.first = c.b1 * x - c.a1 * y + s.second;
+    s.second = c.b2 * x - c.a2 * y;
+    return static_cast<float>(y);
   }
   void stepQuantum(double sr, const GeqCurveHolder* curve);
 };
@@ -164,7 +174,7 @@ struct ChannelRt {
   Smoother diPadGain;
   BiquadStereo diDc;
   Smoother diDcF;
-  WaveShaper diSat;
+  WaveShaper diSat[2];
   std::shared_ptr<const std::vector<float>> diSatCurve;  // constant x - 0.25x^3
   Smoother diSatWet, diSatDry;
   std::array<BiquadStereo, kDiNotchCount> diNotch;
@@ -172,7 +182,7 @@ struct ChannelRt {
   double diNotchFreq[kDiNotchCount] = {};
   Smoother thruGain, humGain;
   Smoother srcGain, trimGain;
-  WaveShaper sat;
+  WaveShaper sat[2];
   std::atomic<const std::vector<float>*> satCurve{nullptr};
   Smoother satWet, satDry;
   Smoother polGain;
@@ -194,6 +204,8 @@ struct ChannelRt {
   std::array<BiquadStereo, kMaxPeqBands * 2> peq;
   std::array<Smoother, kMaxPeqBands> peqF, peqQ, peqG;
   std::array<uint32_t, kMaxPeqBands> peqCode{};
+  std::array<bool, kMaxPeqBands> peqDirty{true, true, true, true, true, true, true, true};
+  bool filtersInit = false;
 
   DynamicsCompressor comp;
   Smoother compWet, compDry, compMakeup;
@@ -230,7 +242,7 @@ struct MasterRt {
   Smoother masterAgc, guardTrim;
   DynamicsCompressor limiter;
   Smoother limWet, limDry;
-  WaveShaper ceiling;
+  WaveShaper ceiling[2];
   std::atomic<const std::vector<float>*> ceilingCurve{nullptr};
   Smoother outGain;
   SourceRef monitor;
@@ -418,6 +430,7 @@ struct BroadcastPod {
 };
 struct ModulePod {
   double gainDb = 0, delaySec = 0, thresholdDb = -6;
+  bool bypass = false;
 };
 
 // ---- Builders (control side) ---------------------------------------------------

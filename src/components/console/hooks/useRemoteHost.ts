@@ -64,7 +64,7 @@ function buildSnapshot(): RemoteSnapshot {
     scene: s.activeSceneName,
     engine: s.engineStarted,
     readOnly: false, // patched by the sender from the live policy state
-    cue: s.master.monitorSource.startsWith("PFL:") ? s.master.monitorSource.slice(5) : null,
+    cue: s.master.monitorSource.startsWith("PFL:") ? s.master.monitorSource.slice(4) : null,
     channels: s.channels.map((c) => ({
       id: c.id,
       name: c.name,
@@ -303,6 +303,7 @@ export function useRemoteHost(): RemoteHostState {
     // the phone's commands arrive here — validated once more, then applied
     socket.on("host:command", (p: { from: { id: string; name: string }; cmd: unknown }) => {
       if (!p || typeof p !== "object") return;
+      if (policyRef.current) return; // defense-in-depth read-only enforcement
       applyRemoteCommand(p.from, p.cmd as RemoteCommand);
     });
 

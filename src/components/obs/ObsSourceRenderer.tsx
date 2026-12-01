@@ -33,6 +33,8 @@ export default function ObsSourceRenderer() {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let nextTime = 0;
     let started = false;
+    let isArmed = false;
+    let arming = false;
     let queue: Int16Array[] = [];
     let queueFrames = 0;
     let format: Format | null = null;
@@ -42,8 +44,9 @@ export default function ObsSourceRenderer() {
     const url = `${proto}//${window.location.host}/?XTransformPort=${BRIDGE_PORT}`;
 
     const takeFrames = (frames: number): Int16Array | null => {
-      const total = frames * (format?.channels ?? 2);
-      if (queueFrames < total) return null;
+      const chs = format?.channels ?? 2;
+      if (queueFrames < frames) return null;
+      const total = frames * chs;
       const out = new Int16Array(total);
       let filled = 0;
       while (filled < total && queue.length > 0) {
@@ -53,7 +56,7 @@ export default function ObsSourceRenderer() {
         filled += take;
         if (take === head.length) queue.shift();
         else queue[0] = head.subarray(take);
-        queueFrames -= take / (format?.channels ?? 2);
+        queueFrames -= take / chs;
       }
       return out;
     };
@@ -75,6 +78,7 @@ export default function ObsSourceRenderer() {
       if (!started) {
         if ((queueFrames / format.sampleRate) * 1000 < JITTER_MS) return;
         started = true;
+        nextTime = Math.max(nextTime, now + 0.05);
         setStatus("STREAMING — OBS IS RECEIVING THE PROCESSED MASTER MIX");
       }
       if (nextTime < now + 0.03) {
@@ -106,11 +110,26 @@ export default function ObsSourceRenderer() {
     };
 
     const arm = () => {
+      if (isArmed || arming) return;
       const c = ensureContext();
       if (!c) return;
-      void c.resume().then(() => {
-        if (c.state === "running") setArmed(true);
-      });
+      if (c.state === "running") {
+        isArmed = true;
+        setArmed(true);
+        return;
+      }
+      arming = true;
+      void c.resume()
+        .then(() => {
+          if (c.state === "running") {
+            isArmed = true;
+            setArmed(true);
+          }
+        })
+        .catch(() => { /* user gesture still required */ })
+        .finally(() => {
+          arming = false;
+        });
     };
     armRef.current = arm;
 
@@ -175,9 +194,15 @@ export default function ObsSourceRenderer() {
         if (pcm.length % chs !== 0) return;
         queue.push(pcm);
         queueFrames += pcm.length / chs;
+        // Cap queued audio to ~2 s so a suspended AudioContext cannot grow RAM unboundedly.
+        const maxFrames = format.sampleRate * 2;
+        while (queueFrames > maxFrames && queue.length > 1) {
+          const dropped = queue.shift()!;
+          queueFrames -= dropped.length / chs;
+        }
         lastFrameAt = Date.now();
         setWaiting(false);
-        if (!armed) arm();
+        if (!isArmed) arm();
         pump(); // WS arrival cadence drives scheduling (immune to timer throttling)
       };
 

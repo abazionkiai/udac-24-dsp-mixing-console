@@ -54,4 +54,20 @@ if (existsSync(hubSrc)) {
   }
 }
 
+// ── console-sync bundle ────────────────────────────────────────────────────
+const syncSrc = join(root, "mini-services", "console-sync", "index.ts");
+const syncDstDir = join(standalone, "console-sync");
+if (existsSync(syncSrc)) {
+  mkdirSync(syncDstDir, { recursive: true });
+  const r = spawnSync("bun", [
+    "build", syncSrc, "--target=node", "--outfile", join(syncDstDir, "sync.js"),
+  ], { stdio: "inherit", shell: process.platform === "win32" });
+  if (r.status === 0) {
+    console.log(`[copy-standalone] console-sync bundled -> ${join(syncDstDir, "sync.js")}`);
+  } else {
+    console.error("[copy-standalone] console-sync bundling FAILED — is bun installed?");
+    process.exit(1);
+  }
+}
+
 console.log("[copy-standalone] standalone server ready: .next/standalone/server.js");

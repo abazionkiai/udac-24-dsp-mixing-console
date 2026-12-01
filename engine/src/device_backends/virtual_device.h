@@ -14,6 +14,7 @@ namespace udac {
 
 class VirtualDevice : public IDevice {
  public:
+  ~VirtualDevice() override { stop(); }
   bool open(const StreamConfig& cfg, std::string& err);
   const StreamInfo& info() const override { return info_; }
   bool start(AudioCallback cb, std::string& err) override;

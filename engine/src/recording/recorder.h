@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -14,9 +15,10 @@ namespace udac {
 
 class Recorder {
  public:
+  ~Recorder() { stop(); }
   bool start(const std::string& path, uint32_t sampleRate, std::string& err);
   void stop();
-  bool active() const { return running_.load(std::memory_order_relaxed); }
+  bool active() const { return running_.load(std::memory_order_acquire); }
   // Audio thread: push a stereo block.
   void push(const float* l, const float* r, uint32_t frames);
   uint64_t droppedFrames() const { return dropped_.load(std::memory_order_relaxed); }
@@ -24,6 +26,7 @@ class Recorder {
 
  private:
   void diskLoop();
+  std::mutex ctrlMutex_;
   SpscFloatRing ring_;
   std::vector<float> staging_;  // disk-thread owned
   std::thread thread_;

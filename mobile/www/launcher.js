@@ -49,11 +49,22 @@
     connectLabel.textContent = label || (on ? "PROBING…" : "CONNECT");
   }
 
-  function normalizeHost(raw) {
+  function parseHostInput(raw) {
     var s = String(raw || "").trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\/.*$/, "");
     if (!s) return null;
+    var extractedPort = null;
+    // Handle "[ipv6]:port" or "host:port" (matches what the desktop console prints).
+    var bracketMatch = /^(\[[0-9a-f:]+\])(?::(\d+))?$/i.exec(s);
+    if (bracketMatch) {
+      s = bracketMatch[1];
+      if (bracketMatch[2]) extractedPort = normalizePort(bracketMatch[2], null);
+    } else if (/^[^:]+:\d+$/.test(s)) {
+      var idx = s.lastIndexOf(":");
+      extractedPort = normalizePort(s.slice(idx + 1), null);
+      s = s.slice(0, idx);
+    }
     var ok = /^(\[[0-9a-f:]+\]|[a-z0-9][a-z0-9.\-_]*)$/i.test(s);
-    return ok ? s : null;
+    return ok ? { host: s, port: extractedPort } : null;
   }
 
   function normalizePort(raw, fallback) {
@@ -163,7 +174,12 @@
   // ── connect flow ────────────────────────────────────────────────────────
 
   function connect() {
-    var host = normalizeHost(hostEl.value);
+    var parsed = parseHostInput(hostEl.value);
+    var host = parsed ? parsed.host : null;
+    if (parsed && parsed.port) {
+      hostEl.value = parsed.host;
+      webportEl.value = String(parsed.port);
+    }
     var webport = normalizePort(webportEl.value, 3000);
     var hubport = normalizePort(hubportEl.value, 3035);
 

@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "../audio_core/json.h"
@@ -146,9 +147,15 @@ class Engine {
   void levelerStep(LevelerState& st, const IntelligenceCfg& ic, double rmsDb, double peakDb,
                    double manualDb, bool autoMode, bool isMaster);
   void drainCmds();
+  void stopInternal();
+  uint64_t retireDeadline() const;
   std::string activeDeviceId_;
-  std::mutex apiMutex_;
+  std::mutex lifecycleMutex_;  // outer lock for start/stop thread teardown
+  std::mutex apiMutex_;        // global lock order: lifecycleMutex_ -> apiMutex_ -> intelMutex_
   bool configLoaded_ = false;  // first applyConfig uses parse defaults as baseline
+  bool monitorMuted_ = false;
+  double monitorLevelDb_ = -0.92;
+  std::unordered_map<std::string, std::shared_ptr<const WavData>> loadedFiles_;
 
   ConsoleGraph graph_;
   ConsoleConfig cfg_;
@@ -178,6 +185,7 @@ class Engine {
   std::atomic<uint64_t> lastDurNs_{0}, maxDurNs_{0}, sumDurNs_{0};
   std::atomic<uint64_t> cmdDrops_{0};
   std::atomic<uint64_t> lastArrivalNs_{0};
+  std::atomic<uint64_t> scrubbedSamples_{0};
   uint64_t periodNs_ = 0;
 
   // Events.

@@ -17,6 +17,8 @@
 #ifdef _WIN32
 #ifdef UDAC_BUILDING_DLL
 #define UDAC_API __declspec(dllexport)
+#elif defined(UDAC_STATIC)
+#define UDAC_API
 #else
 #define UDAC_API __declspec(dllimport)
 #endif
@@ -84,7 +86,7 @@ UDAC_API int udac_recording(udac_engine* h);
 // ---- Meters / spectra / telemetry --------------------------------------------------
 // Binary meter frame: see the layout block below.
 UDAC_API int udac_read_meters(udac_engine* h, double* out, int maxDoubles);
-// target: 0 = post master, 1 = pre master-GEQ. bytes 0..255 over [-100,-30] dB.
+// target: 0 = post master, 1 = pre master-GEQ. bytes 0..255 over [-100,0] dB.
 UDAC_API int udac_read_spectrum(udac_engine* h, int target, uint8_t* out, int maxBytes,
                                 double* binHzOut);
 UDAC_API size_t udac_stats(udac_engine* h, char* buf, size_t cap);

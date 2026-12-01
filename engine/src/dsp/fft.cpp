@@ -1,7 +1,9 @@
 #include "fft.h"
 
 #include <cmath>
+#include <memory>
 #include <mutex>
+#include <unordered_map>
 
 namespace udac {
 
@@ -10,24 +12,28 @@ std::mutex g_fftMutex;
 }
 
 Fft::Tables& Fft::tables(size_t n) {
-  static Tables t;
-  if (t.n == n) return t;
-  t.n = n;
-  t.rev.assign(n, 0);
+  static std::unordered_map<size_t, std::unique_ptr<Tables>> cache;
+  auto it = cache.find(n);
+  if (it != cache.end()) return *it->second;
+  auto t = std::make_unique<Tables>();
+  t->n = n;
+  t->rev.assign(n, 0);
   size_t lg = 0;
   while ((size_t{1} << lg) < n) ++lg;
   for (size_t i = 0; i < n; ++i) {
     size_t r = 0;
     for (size_t b = 0; b < lg; ++b)
       if (i & (size_t{1} << b)) r |= size_t{1} << (lg - 1 - b);
-    t.rev[i] = r;
+    t->rev[i] = r;
   }
-  t.twiddle.resize(n / 2);
+  t->twiddle.resize(n / 2);
   for (size_t i = 0; i < n / 2; ++i) {
-    t.twiddle[i] = std::exp(std::complex<double>(0.0, -2.0 * kPi * static_cast<double>(i) /
+    t->twiddle[i] = std::exp(std::complex<double>(0.0, -2.0 * kPi * static_cast<double>(i) /
                                                   static_cast<double>(n)));
   }
-  return t;
+  Tables& ref = *t;
+  cache.emplace(n, std::move(t));
+  return ref;
 }
 
 bool Fft::forward(std::vector<std::complex<double>>& a) {
@@ -103,9 +109,13 @@ void SpectrumAnalyser::compute() {
   for (uint32_t i = 0; i < fftSize_; ++i) lin[i] = time_[(write_ + i) % fftSize_];
   std::vector<double> mag;
   Fft::magnitudeSpectrum(lin.data(), fftSize_, mag);
+  // Single-sided coherent-gain normalization for Blackman window (mean = 0.42):
+  // a full-scale 0 dBFS sine peaks at 0.0 dB.
+  const double scale = 2.0 / (0.42 * static_cast<double>(fftSize_));
   const double s = smoothing_;
   for (size_t k = 0; k < magSq_.size(); ++k) {
-    const double p = mag[k] * mag[k];
+    const double a = mag[k] * scale;
+    const double p = a * a;
     magSq_[k] = s * magSq_[k] + (1.0 - s) * p;
     lastDb_[k] = 10.0 * std::log10(std::max(magSq_[k], 1e-30));
   }
@@ -118,7 +128,8 @@ void SpectrumAnalyser::floatFftDataDb(std::vector<double>& out) const {
 void SpectrumAnalyser::byteFftData(std::vector<uint8_t>& out) const {
   out.resize(lastDb_.size());
   for (size_t k = 0; k < lastDb_.size(); ++k) {
-    const double norm = (lastDb_[k] + 100.0) / 70.0;  // [−100,−30] dB -> [0,1]
+    // Protocol v1 contract: [-100, 0] dB -> [0, 255].
+    const double norm = (lastDb_[k] + 100.0) / 100.0;
     const int v = static_cast<int>(std::lround(clampv(norm, 0.0, 1.0) * 255.0));
     out[k] = static_cast<uint8_t>(v);
   }

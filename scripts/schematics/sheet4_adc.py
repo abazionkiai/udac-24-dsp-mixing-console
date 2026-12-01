@@ -1,6 +1,10 @@
 """UHAC-24 Sheet 4: ADC main board - PCM1864 x6 + clocking + I2C."""
+from pathlib import Path
 import sys
-sys.path.insert(0, '/home/z/my-project/scripts/schematics')
+_HERE = Path(__file__).resolve().parent
+_OUT = _HERE.parents[1] / 'public' / 'hardware'
+_OUT.mkdir(parents=True, exist_ok=True)
+sys.path.insert(0, str(_HERE))
 import schemdraw
 import schemdraw.elements as elm
 from common import (begin, titleblock, note, rect, flag, net_left, net_right,
@@ -151,6 +155,6 @@ note(d, (19.5, 4.35), 'A1=00  A2=01  A3=10  A4=11  A5=00+SA1  A6=01+SA1', 6.5, N
 note(d, (19.5, 3.8), '(exact scheme per datasheet; 6 unique addresses)', 6.5, NOTE_C)
 
 titleblock(d, 'ADC MAIN BOARD (PCM1864 x6)', 4, total=8)
-d.save('/home/z/my-project/public/hardware/sheet-04-adc-board.svg')
-d.save('/home/z/my-project/public/hardware/sheet-04-adc-board.png', dpi=110)
+d.save(str(_OUT / 'sheet-04-adc-board.svg'))
+d.save(str(_OUT / 'sheet-04-adc-board.png'), dpi=110)
 print('sheet4 bbox:', d.get_bbox())

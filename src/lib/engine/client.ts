@@ -138,17 +138,26 @@ class EngineClient {
    * preload bridge exposes a direct transport (no gateway in the packaged
    * app). Dev/browser mode routes through the gateway's port transform.
    */
-  private desktopDirect(): { ws: string; http: string } | null {
+  private desktopDirect(): { ws: string; http: string; token?: string } | null {
     if (typeof window === "undefined") return null;
-    const d = (window as { udacDesktop?: { engineDirect?: { ws: string; http: string } } })
+    const d = (window as { udacDesktop?: { engineDirect?: { ws: string; http: string; token?: string } } })
       .udacDesktop;
     return d?.engineDirect ?? null;
+  }
+
+  private authHeaders(): Record<string, string> {
+    const token = this.desktopDirect()?.token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
   }
 
   private wsUrl(): string | null {
     if (typeof window === "undefined") return null;
     const direct = this.desktopDirect();
-    if (direct) return direct.ws;
+    if (direct) {
+      if (!direct.token) return direct.ws;
+      const sep = direct.ws.includes("?") ? "&" : "?";
+      return `${direct.ws}${sep}token=${encodeURIComponent(direct.token)}`;
+    }
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     return `${proto}//${window.location.host}/?XTransformPort=3010`;
   }
@@ -189,7 +198,15 @@ class EngineClient {
     ws.onerror = () => { /* onclose follows */ };
     ws.onclose = () => {
       if (this.ws === ws) this.ws = null;
+      const wasRunning = this.running;
       this.running = false;
+      if (wasRunning) this.onStateChange?.(false);
+      // Fail any in-flight requests immediately rather than hanging for 8 s.
+      for (const [id, p] of this.pending.entries()) {
+        clearTimeout(p.timer);
+        this.pending.delete(id);
+        p.resolve(false, null, "engine daemon disconnected");
+      }
       this.scheduleReconnect();
     };
   }
@@ -420,15 +437,23 @@ class EngineClient {
   // Config application (state → engine)
   // ==========================================================================
 
+  /** Query the daemon's current authoritative engine config snapshot (ADR-0001). */
+  async fetchSnapshot(): Promise<Partial<EngineSnapshot> | null> {
+    const r = await this.request<{ config?: Partial<EngineSnapshot> }>("snapshot");
+    return r.ok && r.result?.config && typeof r.result.config === "object"
+      ? r.result.config
+      : null;
+  }
+
   /** Full console apply — the graph rebuild path (load, recall, restore, remote). */
   buildFromSnapshot(s: EngineSnapshot): void {
     this.lastSnapshot = {
-      channels: s.channels,
-      buses: s.buses,
-      geqInstances: s.geqInstances,
+      channels: [...s.channels],
+      buses: [...s.buses],
+      geqInstances: [...s.geqInstances],
       crossover: s.crossover,
       master: s.master,
-      outputs: s.outputs ?? [],
+      outputs: [...(s.outputs ?? [])],
       intelligence: s.intelligence ?? this.lastIntelligence,
       broadcastDsp: s.broadcastDsp,
     };
@@ -454,15 +479,24 @@ class EngineClient {
 
   /** Hot per-channel apply (structural keys trigger the engine's rebuild path). */
   applyChannel(p: ChannelParams, _soloActive = false): void {
+    if (this.lastSnapshot) {
+      const idx = this.lastSnapshot.channels.findIndex((c) => c.id === p.id);
+      if (idx >= 0) this.lastSnapshot.channels[idx] = p;
+    }
     this.send({ v: 1, id: `c${this.nextId++}`, cmd: "applyChannel", channelId: p.id, channel: p });
   }
 
-  /** Channel added — full channels section apply keeps the authoritative order. */
+  /** Channel added — send full channels section so the engine creates the new slot. */
   addChannel(p: ChannelParams): void {
-    if (this.lastSnapshot && !this.lastSnapshot.channels.some((c) => c.id === p.id)) {
-      this.lastSnapshot.channels.push(p);
-    }
-    this.applyChannel(p);
+    const existing = this.lastSnapshot?.channels ?? [];
+    const next = existing.some((c) => c.id === p.id)
+      ? existing.map((c) => (c.id === p.id ? p : c))
+      : [...existing, p];
+    if (this.lastSnapshot) this.lastSnapshot.channels = next;
+    this.send({
+      v: 1, id: `ch${this.nextId++}`, cmd: "apply",
+      config: { channels: next },
+    });
   }
 
   /** Channel removed — channels section apply with the id dropped. */
@@ -483,11 +517,11 @@ class EngineClient {
   }
 
   /** Replace one GEQ instance, preserving the rest of the rack. */
-  applyGeq(id: string, bands: number[], bypass: boolean): void {
+  applyGeq(id: string, bands: number[], bypass: boolean, range?: 12 | 15): void {
     const rack = this.lastSnapshot?.geqInstances ?? [];
     const next = rack.some((g) => g.id === id)
-      ? rack.map((g) => (g.id === id ? { ...g, bands: [...bands], bypass } : g))
-      : [...rack, { id, bands: [...bands], bypass, range: 12 }];
+      ? rack.map((g) => (g.id === id ? { ...g, bands: [...bands], bypass, range: range ?? g.range } : g))
+      : [...rack, { id, bands: [...bands], bypass, range: range ?? 12 }];
     if (this.lastSnapshot) this.lastSnapshot.geqInstances = next;
     this.send({
       v: 1, id: `g${this.nextId++}`, cmd: "apply",
@@ -495,8 +529,14 @@ class EngineClient {
     });
   }
 
+  /** Update one bus while preserving all other buses in the engine config. */
   applyBus(p: BusParams): void {
-    this.send({ v: 1, id: `b${this.nextId++}`, cmd: "apply", config: { buses: [p] } });
+    const existing = this.lastSnapshot?.buses ?? [];
+    const next = existing.some((b) => b.id === p.id)
+      ? existing.map((b) => (b.id === p.id ? p : b))
+      : [...existing, p];
+    if (this.lastSnapshot) this.lastSnapshot.buses = next;
+    this.send({ v: 1, id: `b${this.nextId++}`, cmd: "apply", config: { buses: next } });
   }
 
   applyMaster(p: MasterParams): void {
@@ -562,7 +602,11 @@ class EngineClient {
     try {
       const form = new FormData();
       form.append("file", file, file.name);
-      const res = await fetch(this.httpUrl("/upload"), { method: "POST", body: form });
+      const res = await fetch(this.httpUrl("/upload"), {
+        method: "POST",
+        headers: this.authHeaders(),
+        body: form,
+      });
       if (!res.ok) return false;
       const body = (await res.json()) as { ok: boolean; path?: string; error?: string };
       if (!body.ok || !body.path) return false;
@@ -604,7 +648,10 @@ class EngineClient {
     const r = await this.request<{ path: string | null }>("recordStop");
     if (!r.ok || !r.result?.path) return null;
     try {
-      const res = await fetch(this.httpUrl("/recording/latest"), { cache: "no-store" });
+      const res = await fetch(this.httpUrl("/recording/latest"), {
+        cache: "no-store",
+        headers: this.authHeaders(),
+      });
       if (!res.ok) return null;
       return await res.blob();
     } catch {

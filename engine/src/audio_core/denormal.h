@@ -1,12 +1,13 @@
 // Denormal and non-finite protection.
-// - FTZ/DAZ is enabled process-wide at engine start on x86 (cheap, global).
-// - Block scrubbing replaces NaN/Inf with zero at strip boundaries and counts
-//   the event so telemetry can report it.
+// - FTZ/DAZ is per-thread (MXCSR on x86/x64); call enableFtzDaz() on every
+//   audio thread (and control thread for offline rendering).
+// - Block scrubbing replaces NaN/Inf with zero at strip/master boundaries and
+//   counts the event so telemetry can report it.
 #pragma once
 
 #include "essentials.h"
 
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 #define UDAC_X86 1
 #include <pmmintrin.h>
 #include <xmmintrin.h>

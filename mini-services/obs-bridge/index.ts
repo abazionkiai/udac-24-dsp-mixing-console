@@ -17,10 +17,37 @@
  *             ← binary Int16 interleaved PCM frames (real-time fan-out)
  *             ← { type: "bridge-status", ... } every second
  */
+import { createHash, timingSafeEqual } from "node:crypto";
 import { Mp3Encoder } from "@breezystack/lamejs";
 
-const PORT = 3031;
+const PORT = Number(process.env.OBS_BRIDGE_PORT) || 3031;
+const PRODUCER_TOKEN = process.env.OBS_BRIDGE_TOKEN || "";
 const MP3_KBPS = 192;
+
+function tokensMatch(expected: string, candidate: string): boolean {
+  const a = createHash("sha256").update(expected).digest();
+  const b = createHash("sha256").update(candidate).digest();
+  return timingSafeEqual(a, b);
+}
+
+/** Allow native/OBS clients (no Origin), loopback origins, or explicit override. */
+function isAllowedOrigin(req: Request): string | null {
+  const origin = req.headers.get("origin");
+  if (!origin) return "";
+  const extra = process.env.OBS_BRIDGE_ALLOWED_ORIGIN;
+  if (extra && origin === extra) return origin;
+  try {
+    const u = new URL(origin);
+    if (u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "::1" || u.hostname === "[::1]") {
+      return origin;
+    }
+    const host = req.headers.get("host");
+    if (host && u.host === host) return origin;
+  } catch {
+    return null;
+  }
+  return null;
+}
 const MP3_BLOCK = 1152; // MP3 frames are 1152 samples
 const RING_MAX_MS = 2000;
 const PUMP_MS = 40;
@@ -156,7 +183,6 @@ const encPump = setInterval(() => {
       const block = silenceBlock(MP3_BLOCK, 2);
       const [left, right] = deinterleave(block, 2);
       const bytes = enc.encodeBuffer(left, right);
-      console.log(`[obs-bridge] silence heartbeat: ${bytes.length} B, writers=${state.mp3Writers.size}`);
       if (bytes.length > 0) flushMp3(bytes);
       state.lastDataAt = Date.now() - 200; // heartbeat cadence ≈ every 80 ms
     }
@@ -164,13 +190,18 @@ const encPump = setInterval(() => {
   }
   const rate = prod.sampleRate;
   const ch = prod.channels;
-  const budget = Math.floor((PUMP_MS / 1000) * rate / MP3_BLOCK) + 1; // real-time pace + slack
+  const budget = Math.min(16, Math.floor((PUMP_MS / 1000) * rate / MP3_BLOCK) + 1); // real-time pace + slack
   let emitted = 0;
   while (emitted < budget) {
     let block: Int16Array | null = null;
     if (state.ringFrames >= MP3_BLOCK) block = ringPull(MP3_BLOCK, ch);
+    if (!hasMp3Listeners) {
+      // No HTTP MP3 listeners: drain ring without burning LAME CPU.
+      if (!block) break;
+      emitted++;
+      continue;
+    }
     if (!block) {
-      if (!hasMp3Listeners) break; // nobody listening — don't burn CPU on silence
       block = silenceBlock(MP3_BLOCK, ch); // keep clock alive
     }
     const bytes = encodeBlock(block, ch);
@@ -218,23 +249,45 @@ const statusTimer = setInterval(() => {
       /* dead socket cleaned on close */
     }
   }
+  // Also send bridge-status to the active producer (engined) so the console UI
+  // displays real consumer/MP3 listener counts and ring buffer depth.
+  if (state.producerSock) {
+    try {
+      (state.producerSock as { send: (d: string) => void }).send(payload);
+    } catch {
+      /* dead socket cleaned on close */
+    }
+  }
 }, 1000);
+
+const VALID_MP3_RATES = new Set([8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000]);
 
 // ---------------------------------------------------------------------------
 // HTTP + WebSocket server
 // ---------------------------------------------------------------------------
 const server = Bun.serve({
+  hostname: process.env.OBS_BRIDGE_HOST || "127.0.0.1",
   port: PORT,
   fetch(req, srv) {
     const url = new URL(req.url);
+    const allowedOrigin = isAllowedOrigin(req);
 
-    // WebSocket upgrade on any path (gateway forwards ?XTransformPort=3031)
-    if (srv.upgrade(req, { data: { role: "pending" } as SockData })) {
-      return; // upgraded
+    // WebSocket upgrade on any path (gateway forwards ?XTransformPort=3031).
+    // Reject cross-site browser origins to prevent unauthorized stream hijack.
+    if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      if (allowedOrigin === null) return new Response("forbidden origin", { status: 403 });
+      if (srv.upgrade(req, { data: { role: "pending" } as SockData })) {
+        return; // upgraded
+      }
+      return new Response("upgrade failed", { status: 400 });
     }
 
-    const cors = {
-      "Access-Control-Allow-Origin": "*",
+    if (allowedOrigin === null) {
+      return new Response("forbidden origin", { status: 403 });
+    }
+
+    const cors: Record<string, string> = {
+      ...(allowedOrigin ? { "Access-Control-Allow-Origin": allowedOrigin, Vary: "Origin" } : {}),
       "Access-Control-Allow-Methods": "GET, OPTIONS",
       "Cache-Control": "no-store",
     };
@@ -268,6 +321,8 @@ const server = Bun.serve({
           const writer: Mp3Writer = {
             write: (chunk) => {
               try {
+                // Drop frame for slow HTTP clients instead of growing RAM unboundedly.
+                if (controller.desiredSize !== null && controller.desiredSize <= 0) return;
                 controller.enqueue(chunk);
               } catch {
                 cleanup();
@@ -306,6 +361,7 @@ const server = Bun.serve({
     );
   },
   websocket: {
+    maxPayloadLength: 1024 * 1024,
     open(ws) {
       // role assigned on first JSON hello
       void ws;
@@ -336,7 +392,7 @@ const server = Bun.serve({
       }
 
       // JSON control
-      let msg: { type?: string; sampleRate?: number; channels?: number };
+      let msg: { type?: string; sampleRate?: number; channels?: number; token?: string };
       try {
         msg = JSON.parse(message);
       } catch {
@@ -344,8 +400,15 @@ const server = Bun.serve({
       }
 
       if (msg.type === "hello-producer") {
-        const sampleRate = Number.isFinite(msg.sampleRate) && (msg.sampleRate as number) >= 8000 ? (msg.sampleRate as number) : 48000;
+        if (PRODUCER_TOKEN && (typeof msg.token !== "string" || !tokensMatch(PRODUCER_TOKEN, msg.token))) {
+          ws.send(JSON.stringify({ type: "error", error: "unauthorized producer" }));
+          ws.close(1008, "unauthorized");
+          return;
+        }
+        const rawRate = Number(msg.sampleRate);
+        const sampleRate = VALID_MP3_RATES.has(rawRate) ? rawRate : 48000;
         const channels = msg.channels === 1 ? 1 : 2;
+        state.consumers.delete(ws);
         // evict any previous producer — one authoritative mix at a time
         if (state.producerSock && state.producerSock !== ws) {
           try {
@@ -376,6 +439,10 @@ const server = Bun.serve({
       }
 
       if (msg.type === "hello-consumer") {
+        if (state.producerSock === ws) {
+          state.producerSock = null;
+          state.producer = null;
+        }
         (ws.data as SockData).role = "consumer";
         state.consumers.add(ws);
         ws.send(
@@ -392,7 +459,9 @@ const server = Bun.serve({
     },
     close(ws) {
       const data = (ws.data as SockData) ?? { role: "pending" };
-      if (data.role === "producer") {
+      // Only clear active producer state if THIS socket is still the active producer
+      // (prevents an evicted producer's async close event from wiping its replacement).
+      if (data.role === "producer" && state.producerSock === ws) {
         state.producer = null;
         state.producerSock = null;
         state.ring = [];
@@ -412,7 +481,7 @@ const server = Bun.serve({
     },
     error(ws) {
       const data = (ws.data as SockData) ?? { role: "pending" };
-      if (data.role === "producer") {
+      if (data.role === "producer" && state.producerSock === ws) {
         state.producer = null;
         state.producerSock = null;
       } else {

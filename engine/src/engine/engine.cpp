@@ -51,11 +51,33 @@ void Engine::log(const std::string& level, const std::string& msg) {
   while (events_.size() > 200) events_.pop_front();
 }
 
+uint64_t Engine::retireDeadline() const {
+  // Grace period must comfortably exceed the analysis thread (30 ms),
+  // supervisor thread (40 ms), and worst-case audio callback jitter.
+  constexpr uint64_t kMinGraceNs = 250000000ull;  // 250 ms
+  return nowNanos() + std::max<uint64_t>(3 * periodNs_, kMinGraceNs);
+}
+
 bool Engine::start(const std::string& deviceId, uint32_t sampleRate, uint32_t bufferFrames,
                    std::string& err) {
+  std::lock_guard<std::mutex> lifeLock(lifecycleMutex_);
+  // Stop any existing stream and join background threads BEFORE locking
+  // apiMutex_, avoiding self-deadlock with supervisorThread_::intelTick().
+  if (running_.load(std::memory_order_acquire) || device_) stopInternal();
+
   std::lock_guard<std::mutex> lock(apiMutex_);
-  if (running_.load(std::memory_order_relaxed)) stop();
   enableFtzDaz();
+
+  // Reset per-run telemetry so restarting doesn't carry stale timestamps/xruns.
+  cbCount_.store(0, std::memory_order_relaxed);
+  cbXruns_.store(0, std::memory_order_relaxed);
+  cbTotal_.store(0, std::memory_order_relaxed);
+  lastDurNs_.store(0, std::memory_order_relaxed);
+  maxDurNs_.store(0, std::memory_order_relaxed);
+  sumDurNs_.store(0, std::memory_order_relaxed);
+  lastArrivalNs_.store(0, std::memory_order_relaxed);
+  scrubbedSamples_.store(0, std::memory_order_relaxed);
+  lastDeviceError_.clear();
 
   // ---- Device ----
   StreamConfig sc;
@@ -148,6 +170,8 @@ bool Engine::start(const std::string& deviceId, uint32_t sampleRate, uint32_t bu
   if (!device_->start([this](const float* const* in, float** out, uint32_t frames) {
         audioCallback(in, out, frames);
       }, err)) {
+    device_.reset();
+    deviceInfo_ = StreamInfo{};
     return false;
   }
 
@@ -195,14 +219,22 @@ bool Engine::start(const std::string& deviceId, uint32_t sampleRate, uint32_t bu
 }
 
 void Engine::stop() {
-  if (device_) device_->stop();
+  std::lock_guard<std::mutex> lifeLock(lifecycleMutex_);
+  stopInternal();
+}
+
+void Engine::stopInternal() {
+  // Phase 1: stop device and join background threads WITHOUT holding apiMutex_
+  // so supervisorThread_ / analysisThread_ can exit without deadlocking.
   threadsRun_.store(false, std::memory_order_release);
   running_.store(false, std::memory_order_release);
+  if (device_) device_->stop();
   if (analysisThread_.joinable()) analysisThread_.join();
   if (supervisorThread_.joinable()) supervisorThread_.join();
   recorder_.stop();
-  // Dispose commands that never reached the audio thread, then drain the
-  // graveyard and force every pending reclamation so shutdown is leak-free.
+
+  // Phase 2: all background/audio threads are joined — safe to tear down graph.
+  std::lock_guard<std::mutex> lock(apiMutex_);
   {
     Cmd c;
     while (cmds_.pop(c)) disposeCmdPayload(c);
@@ -243,6 +275,11 @@ void Engine::stop() {
 // ============================================================================
 
 void Engine::audioCallback(const float* const* in, float** out, uint32_t frames) {
+  thread_local bool ftzEnabled = false;
+  if (!ftzEnabled) {
+    enableFtzDaz();
+    ftzEnabled = true;
+  }
   rt::RtScope scope;
   const uint64_t t0 = nowNanos();
   const uint64_t now = t0;
@@ -256,8 +293,10 @@ void Engine::audioCallback(const float* const* in, float** out, uint32_t frames)
   }
 
   drainCmds();
-  for (uint32_t i = 0; i < deviceInfo_.outChannels; ++i) {
-    if (out[i]) std::memset(out[i], 0, frames * sizeof(float));
+  if (out) {
+    for (uint32_t i = 0; i < deviceInfo_.outChannels; ++i) {
+      if (out[i]) std::memset(out[i], 0, frames * sizeof(float));
+    }
   }
   for (uint32_t i = 0; i < deviceInfo_.inChannels; ++i) {
     ctx_.in[i] = in ? in[i] : nullptr;
@@ -271,9 +310,14 @@ void Engine::audioCallback(const float* const* in, float** out, uint32_t frames)
       ctx_.in[i] = in && in[i] ? in[i] + off : nullptr;
     }
     for (uint32_t i = 0; i < deviceInfo_.outChannels; ++i) {
-      ctx_.out[i] = out[i] ? out[i] + off : nullptr;
+      ctx_.out[i] = out && out[i] ? out[i] + off : nullptr;
     }
     processQuantum(graph_, ctx_, n);
+    // NaN/Inf scrubbing at master/stream boundaries (ADR-0003).
+    const size_t bad = scrubBlock(ctx_.mainOut[0], n) + scrubBlock(ctx_.mainOut[1], n) +
+                       scrubBlock(ctx_.streamOut[0], n) + scrubBlock(ctx_.streamOut[1], n) +
+                       scrubBlock(ctx_.monOut[0], n) + scrubBlock(ctx_.monOut[1], n);
+    if (bad > 0) scrubbedSamples_.fetch_add(bad, std::memory_order_relaxed);
     roomLoud_.process(ctx_.mainOut, 2, n);
     streamLoud_.process(ctx_.streamOut, 2, n);
     if (recorder_.active()) recorder_.push(ctx_.mainOut[0], ctx_.mainOut[1], n);
@@ -342,7 +386,7 @@ void Engine::syncGeqCurves() {
   // and retire holders whose instance was removed. Live strips borrow holders
   // as raw pointers, so removal is deferred through the Reclaimer (grace >= 3
   // periods) while the rebuild that follows re-points every strip.
-  const uint64_t grace = nowNanos() + 3 * periodNs_;
+  const uint64_t grace = retireDeadline();
   std::vector<std::string> keep;
   keep.reserve(cfg_.geqInstances.size());
   for (const auto& gi : cfg_.geqInstances) {
@@ -389,7 +433,7 @@ void Engine::publishCurve(const std::string& id, const std::array<double, kGeqBa
   snap->tau = tau;
   snap->bypass = h->bypass.load(std::memory_order_relaxed);
   const GeqCurveSnap* old = h->snap.exchange(snap, std::memory_order_release);
-  if (old) reclaimer_.retire(nowNanos() + 3 * periodNs_, [old] { delete old; });
+  if (old) reclaimer_.retire(retireDeadline(), [old] { delete old; });
 }
 
 void Engine::publishMasterGuardCurve(double tau) {
@@ -426,7 +470,7 @@ void Engine::rebuildBuses() {
   for (uint32_t i = 0; i < kMaxBuses; ++i) {
     BusRt* b = graph_.buses[i].load(std::memory_order_relaxed);
     graph_.buses[i].store(nullptr, std::memory_order_relaxed);
-    if (b) reclaimer_.retire(nowNanos() + 3 * periodNs_, [b] { delete b; });
+    if (b) reclaimer_.retire(retireDeadline(), [b] { delete b; });
   }
   for (uint32_t i = 0; i < cfg_.buses.size() && i < kMaxBuses; ++i) {
     const BusParams& bp = cfg_.buses[i];
@@ -441,13 +485,20 @@ void Engine::rebuildChannels() {
   for (uint32_t i = 0; i < kMaxChannels; ++i) {
     ChannelRt* c = graph_.channels[i].load(std::memory_order_relaxed);
     graph_.channels[i].store(nullptr, std::memory_order_relaxed);
-    if (c) reclaimer_.retire(nowNanos() + 3 * periodNs_, [c] { delete c; });
+    if (c) reclaimer_.retire(retireDeadline(), [c] { delete c; });
   }
   BuildEnv env{graph_.sampleRate, &test_, &graph_, &reclaimer_, &cfg_.buses};
   for (uint32_t i = 0; i < cfg_.channels.size() && i < kMaxChannels; ++i) {
     const ChannelParams& p = cfg_.channels[i];
     GeqCurveHolder* curve = p.geqInstanceId.empty() ? nullptr : curveById(p.geqInstanceId);
     ChannelRt* ch = buildChannel(p, env, i, curve);
+    // Attach any loaded WAV buffer cleanly before publishing the channel pointer
+    // (preserves loaded files across config applies without racing audio thread).
+    if (auto it = loadedFiles_.find(p.id); it != loadedFiles_.end() && it->second) {
+      ch->file = it->second;
+      ch->filePos = 0;
+      ch->stereoFile = p.source == SourceType::File && it->second->channels == 2;
+    }
     // Live endpoint resolution: "<activeDeviceId>:in<N>".
     ch->liveEndpoint = -1;
     if (p.source == SourceType::Live && !p.inputDeviceId.empty()) {
@@ -478,7 +529,7 @@ void Engine::rebuildChannels() {
 
 void Engine::rebuildMaster() {
   MasterRt* old = graph_.master.exchange(nullptr, std::memory_order_relaxed);
-  if (old) reclaimer_.retire(nowNanos() + 3 * periodNs_, [old] { delete old; });
+  if (old) reclaimer_.retire(retireDeadline(), [old] { delete old; });
   GeqCurveHolder* curve = cfg_.master.masterGeqId.empty() ? nullptr
                                                           : curveById(cfg_.master.masterGeqId);
   MasterRt* m = buildMaster(cfg_.master, {graph_.sampleRate, &test_, &graph_, &reclaimer_, &cfg_.buses},
@@ -495,13 +546,15 @@ void Engine::rebuildMaster() {
                             ? &ceilSoft_
                             : &ceilIdentity_,
                         std::memory_order_release);
-  m->monitorLevelTarget = dbToGain(-0.92);
+  m->monitorLevelTarget = dbToGain(monitorLevelDb_);
+  m->monitorMuted.store(monitorMuted_, std::memory_order_relaxed);
+  m->monitorGain.init(monitorMuted_ ? 0.0 : m->monitorLevelTarget);
   graph_.master.store(m, std::memory_order_release);
 }
 
 void Engine::rebuildCrossover() {
   CrossoverRt* old = graph_.crossover.exchange(nullptr, std::memory_order_relaxed);
-  if (old) reclaimer_.retire(nowNanos() + 3 * periodNs_, [old] { delete old; });
+  if (old) reclaimer_.retire(retireDeadline(), [old] { delete old; });
   CrossoverRt* x = buildCrossover(cfg_.crossover,
                                   {graph_.sampleRate, &test_, &graph_, &reclaimer_, &cfg_.buses});
   if (!cfg_.crossover.inputEqId.empty()) {
@@ -515,7 +568,7 @@ void Engine::rebuildOutputs() {
   for (uint32_t i = 0; i < kMaxOutputs; ++i) {
     OutputRt* o = graph_.outputs[i].load(std::memory_order_relaxed);
     graph_.outputs[i].store(nullptr, std::memory_order_relaxed);
-    if (o) reclaimer_.retire(nowNanos() + 3 * periodNs_, [o] { delete o; });
+    if (o) reclaimer_.retire(retireDeadline(), [o] { delete o; });
   }
   BuildEnv env{graph_.sampleRate, &test_, &graph_, &reclaimer_, &cfg_.buses};
   uint32_t nextHw = 2;  // 0/1 = monitor pair
@@ -543,7 +596,7 @@ void Engine::rebuildOutputs() {
 
 void Engine::rebuildBroadcast() {
   BroadcastRt* old = graph_.broadcast.exchange(nullptr, std::memory_order_relaxed);
-  if (old) reclaimer_.retire(nowNanos() + 3 * periodNs_, [old] { delete old; });
+  if (old) reclaimer_.retire(retireDeadline(), [old] { delete old; });
   BroadcastRt* b = buildBroadcast(cfg_.broadcastDsp,
                                   {graph_.sampleRate, &test_, &graph_, &reclaimer_, &cfg_.buses});
   b->lowCutF.init(cfg_.broadcastDsp.lowCutHz);
@@ -673,8 +726,9 @@ void Engine::applyAllInitialParams() {
     enqueueCmd({Cmd::K::MstLimiter, 0, 0, cfg_.master.limiterOn ? 1.0 : 0.0,
                 cfg_.master.limiterOn ? 0.0 : 1.0, 0, pod});
     enqueueCmd({Cmd::K::MstOut, 0, 0, dbToGain(cfg_.master.outGain), 0, 0, nullptr});
-    enqueueCmd({Cmd::K::MonGain, 0, 0, dbToGain(-0.92), 0, 0, nullptr});
-    enqueueCmd({Cmd::K::MonMute, 0, 0, 0.0, 0, 0, nullptr});
+    // Preserve operator monitor mute/level safety state across config applies.
+    enqueueCmd({Cmd::K::MonGain, 0, 0, dbToGain(monitorLevelDb_), 0, 0, nullptr});
+    enqueueCmd({Cmd::K::MonMute, 0, 0, monitorMuted_ ? 1.0 : 0.0, 0, 0, nullptr});
   }
   // Monitor source.
   setMonitorSourceInternal(cfg_.master.monitorSource);
@@ -717,6 +771,7 @@ void Engine::applyAllInitialParams() {
       pod->gainDb = m.gainDb;
       pod->delaySec = m.delayMs / 1000.0;
       pod->thresholdDb = m.thresholdDb;
+      pod->bypass = m.bypass;
       enqueueCmd({Cmd::K::OutModule, i, mi, 0, 0, 0, pod});
     }
   }
@@ -740,14 +795,10 @@ bool Engine::applyConfig(const Json& j, std::string& err) {
   std::lock_guard<std::mutex> lock(apiMutex_);
   ConsoleConfig next;
   if (!parseConsoleConfig(j, next, err)) return false;
-  const std::string verr = validateConfig(next);
-  if (!verr.empty()) { err = verr; return false; }
   // Documented partial-apply contract (udac_engine.h): sections absent from
-  // the payload keep their CURRENT values. The parser fills defaults for
-  // missing members, so absent top-level sections are restored from the live
-  // config here — but only once a config has been established: on the very
-  // first apply the parse defaults (e.g. the auto-seeded [MAIN] bus) are the
-  // correct baseline. Present sections (even explicitly empty) are honored.
+  // the payload keep their CURRENT values. Merge absent sections BEFORE
+  // cross-section validation so partial payloads referencing existing GEQs
+  // or buses validate cleanly against the merged config.
   if (configLoaded_ && j.isObj()) {
     if (j.get("channels") == nullptr) next.channels = cfg_.channels;
     if (j.get("buses") == nullptr) next.buses = cfg_.buses;
@@ -764,11 +815,9 @@ bool Engine::applyConfig(const Json& j, std::string& err) {
     if (next.master.masterGeqId.empty() && !next.geqInstances.empty()) {
       next.master.masterGeqId = next.geqInstances[0].id;
     }
-    // Re-validate after the merge: a kept section must still satisfy the
-    // cross-section rules (references, counts) together with the new ones.
-    const std::string merged = validateConfig(next);
-    if (!merged.empty()) { err = merged; return false; }
   }
+  const std::string verr = validateConfig(next);
+  if (!verr.empty()) { err = verr; return false; }
   cfg_ = std::move(next);
   configLoaded_ = true;
   syncGeqCurves();
@@ -789,6 +838,7 @@ bool Engine::applyChannel(const std::string& id, const Json& j, std::string& err
   const int slot = channelSlot(id);
   if (slot < 0) { err = "unknown channel " + id; return false; }
   const ChannelParams& oldP = cfg_.channels[static_cast<size_t>(slot)];
+  const bool soloChanged = oldP.solo != p.solo;
   const bool structural = oldP.source != p.source || oldP.hasFile != p.hasFile ||
                           oldP.inputDeviceId != p.inputDeviceId ||
                           oldP.geqInstanceId != p.geqInstanceId ||
@@ -797,8 +847,11 @@ bool Engine::applyChannel(const std::string& id, const Json& j, std::string& err
   cfg_.channels[static_cast<size_t>(slot)] = p;
   if (structural) {
     rebuildChannels();
-    // Solo/mute changes on this channel also affect every other fader when
-    // solo is in play; simplest correct path: refresh all faders.
+    for (uint32_t i = 0; i < cfg_.channels.size() && i < kMaxChannels; ++i) {
+      applyChannelParams(cfg_.channels[i], i);
+    }
+  } else if (soloChanged) {
+    // Solo changes affect mute composition on every other channel strip.
     for (uint32_t i = 0; i < cfg_.channels.size() && i < kMaxChannels; ++i) {
       applyChannelParams(cfg_.channels[i], i);
     }
@@ -818,6 +871,7 @@ bool Engine::removeChannelLocked(const std::string& id, std::string& err) {
   const int slot = channelSlot(id);
   if (slot < 0) { err = "unknown channel " + id; return false; }
   cfg_.channels.erase(cfg_.channels.begin() + slot);
+  loadedFiles_.erase(id);
   // Slot indices shift: rebuild the channel array, then refresh every
   // fader (solo composition) and the leveler table sizing.
   rebuildChannels();
@@ -865,17 +919,17 @@ bool Engine::loadFile(const std::string& chId, const std::string& path, std::str
   if (!wavReadFile(path, data, err)) return false;
   if (data.frames() < 8) { err = "empty wav"; return false; }
   auto wav = std::make_shared<const WavData>(std::move(data));
-  ChannelRt* ch = graph_.channels[static_cast<uint32_t>(slot)].load(std::memory_order_relaxed);
   ChannelParams& p = cfg_.channels[static_cast<size_t>(slot)];
   p.hasFile = true;
   p.source = SourceType::File;
-  if (ch) {
-    ch->file = wav;
-    ch->filePos = 0;
-    ch->stereoFile = wav->channels == 2;
+  // Store file on the control-side map and rebuild channels cleanly via
+  // atomic pointer swap + Reclaimer (never mutate live ChannelRt::file!).
+  loadedFiles_[chId] = std::move(wav);
+  rebuildChannels();
+  for (uint32_t i = 0; i < cfg_.channels.size() && i < kMaxChannels; ++i) {
+    applyChannelParams(cfg_.channels[i], i);
   }
-  enqueueCmd({Cmd::K::ChGain, static_cast<uint32_t>(slot), 0,
-              dbToGain(p.sourceLevel + (p.pad ? -20.0 : 0.0)), 0, 0, nullptr});
+  reclaimer_.tick(nowNanos());
   return true;
 }
 
@@ -961,13 +1015,15 @@ bool Engine::setMonitorSource(const std::string& sourceId, std::string& err) {
 
 bool Engine::setMonitorMuted(bool muted) {
   std::lock_guard<std::mutex> lock(apiMutex_);
+  monitorMuted_ = muted;
   enqueueCmd({Cmd::K::MonMute, 0, 0, muted ? 1.0 : 0.0, 0, 0, nullptr});
   return true;
 }
 
 bool Engine::setMonitorLevelDb(double db) {
   std::lock_guard<std::mutex> lock(apiMutex_);
-  enqueueCmd({Cmd::K::MonGain, 0, 0, dbToGain(clampv(db, -60.0, 6.0)), 0, 0, nullptr});
+  monitorLevelDb_ = clampv(db, -60.0, 6.0);
+  enqueueCmd({Cmd::K::MonGain, 0, 0, dbToGain(monitorLevelDb_), 0, 0, nullptr});
   return true;
 }
 
@@ -978,7 +1034,7 @@ bool Engine::setObsTap(bool on) {
 
 bool Engine::recordStart(const std::string& path, std::string& err) {
   if (!running_.load(std::memory_order_relaxed)) { err = "engine not running"; return false; }
-  return recorder_.start(path, graph_.sampleRate, err);
+  return recorder_.start(path, static_cast<uint32_t>(graph_.sampleRate), err);
 }
 
 void Engine::recordStop() { recorder_.stop(); }
@@ -1115,13 +1171,24 @@ void Engine::levelerStep(LevelerState& st, const IntelligenceCfg& ic, double rms
 
 void Engine::intelTick(double dt, uint64_t nowNs) {
   (void)nowNs;
-  if (!running_.load(std::memory_order_relaxed)) return;
+  if (!running_.load(std::memory_order_acquire)) return;
+  // Global lock order: apiMutex_ -> intelMutex_. Take a snapshot of config
+  // values under apiMutex_ first, run DSP math under intelMutex_, then if the
+  // master guard curve changed publish it under apiMutex_ -> intelMutex_.
   IntelligenceCfg ic;
   std::vector<std::string> chIds;
+  std::array<double, kGeqBands> masterProgBands{};
   {
     std::lock_guard<std::mutex> lock(apiMutex_);
+    if (!running_.load(std::memory_order_relaxed)) return;
     ic = cfg_.intelligence;
     for (const auto& c : cfg_.channels) chIds.push_back(c.id);
+    for (const auto& g : cfg_.geqInstances) {
+      if (g.id == cfg_.master.masterGeqId) {
+        masterProgBands = g.bands;
+        break;
+      }
+    }
   }
   const double wall = static_cast<double>(nowMillisWall()) / 1000.0;
   MeterFrame mf;
@@ -1129,222 +1196,225 @@ void Engine::intelTick(double dt, uint64_t nowNs) {
   GuardPod gp{};
   analysis_.loadGuard(gp);
 
-  std::lock_guard<std::mutex> lock(intelMutex_);
-  const bool intelOn = ic.enabled;
-  const bool autoMode = ic.mode != "manual";
-
-  // ---- Per-channel levelers ----
-  for (uint32_t s = 0; s < kMaxChannels; ++s) {
-    LevelerState& st = levelers_[s];
-    ChannelRt* ch = graph_.channels[s].load(std::memory_order_acquire);
-    const bool present = s < chIds.size() && ch;
-    const bool excluded = present && std::find(ic.agcExcluded.begin(), ic.agcExcluded.end(),
-                                               chIds[s]) != ic.agcExcluded.end();
-    const bool hasSignal = present && ch->source != SourceType::Open;
-    st.engaged = intelOn && ic.agcOn && present && !excluded && hasSignal;
-    if (!present) {
-      st = LevelerState{};
-      continue;
-    }
-    double rmsDb = -120.0, peakDb = -120.0;
-    if (haveMf && s < mf.nCh) {
-      rmsDb = mf.chDrive[s][1] > 1e-6 ? 20.0 * std::log10(mf.chDrive[s][1]) : -120.0;
-      peakDb = mf.chDrive[s][0] > 1e-6 ? 20.0 * std::log10(mf.chDrive[s][0]) : -120.0;
-    }
-    double manualDb = 0.0;
-    for (const auto& mg : ic.manualChannelGain) {
-      if (mg.first == chIds[s]) manualDb = mg.second;
-    }
-    levelerStep(st, ic, rmsDb, peakDb, manualDb, autoMode, false);
-    // Hot channel detection + clip latch (post-panner window).
-    double outPeak = haveMf && s < mf.nCh ? mf.chOut[s][0] : 0.0;
-    if (outPeak >= 0.995) st.clipUntil = wall + 1.5;
-    st.clip = wall < st.clipUntil;
-    if (outPeak >= 0.9) {
-      if (st.hotSince <= 0) st.hotSince = wall;
-      if (wall - st.hotSince > 0.8 && wall - lastPhaseLog_ > 4.0) {
-        lastPhaseLog_ = wall;
-        if (autoMode) {
-          log("warn", "channel " + chIds[s] + " running hot (peak >= -1 dBFS)");
-        } else {
-          IntelSuggestion sg;
-          sg.id = nextSuggestionId_++;
-          sg.kind = "channel";
-          sg.channelId = chIds[s];
-          sg.cutDb = -ic.guardStepDb;
-          sg.ts = static_cast<uint64_t>(wall * 1000.0);
-          suggestions_.push_back(std::move(sg));
-        }
-      }
-    } else {
-      st.hotSince = 0.0;
-    }
-    ch->agcTargetDb.store(st.gainDb, std::memory_order_relaxed);
-  }
-
-  // ---- Master metering + guard ----
-  MasterIntel& m = master_;
+  double publishGuardTau = 0.0;
   {
-    double rmsDb = -120.0, peakDb = -120.0;
-    if (haveMf) {
-      rmsDb = mf.masterLv[1] > 1e-6 ? 20.0 * std::log10(mf.masterLv[1]) : -120.0;
-      peakDb = mf.masterLv[0] > 1e-6 ? 20.0 * std::log10(mf.masterLv[0]) : -120.0;
-    }
-    m.slowDb += (rmsDb - m.slowDb) * (1.0 - std::exp(-dt / 0.3));
-    m.fastPeakDb = std::max(peakDb, m.fastPeakDb - dt * 6.0);
-    const double gr = haveMf ? mf.masterGr : 0.0;
-    m.limiterGrDb += (gr - m.limiterGrDb) * (1.0 - std::exp(-dt / 0.25));
-    const bool stressed = m.limiterGrDb <= -ic.guardStressDb || peakDb >= -0.3;
-    if (stressed) {
-      if (m.stressSince <= 0) m.stressSince = wall;
-      const bool first = !m.stressActive && (wall - m.stressSince) > 0.6;
-      const bool restrike = m.stressActive && (wall - m.lastStrikeTs) > 1.5;
-      if (first || restrike) {
-        m.stressActive = true;
-        m.lastEventTs = wall;
-        m.lastStrikeTs = wall;
-        m.recentEvents.push_back(wall);
-        while (m.recentEvents.size() > 40) m.recentEvents.erase(m.recentEvents.begin());
-        log("warn", "master stress event (limiter GR " +
-                        std::to_string(static_cast<int>(m.limiterGrDb)) + " dB)");
-        if (ic.guardOn) {
+    std::lock_guard<std::mutex> lock(intelMutex_);
+    const bool intelOn = ic.enabled;
+    const bool autoMode = ic.mode != "manual";
+
+    // ---- Per-channel levelers ----
+    for (uint32_t s = 0; s < kMaxChannels; ++s) {
+      LevelerState& st = levelers_[s];
+      ChannelRt* ch = graph_.channels[s].load(std::memory_order_acquire);
+      const bool present = s < chIds.size() && ch;
+      const bool excluded = present && std::find(ic.agcExcluded.begin(), ic.agcExcluded.end(),
+                                                 chIds[s]) != ic.agcExcluded.end();
+      const bool hasSignal = present && ch->source != SourceType::Open;
+      st.engaged = intelOn && ic.agcOn && present && !excluded && hasSignal;
+      if (!present) {
+        st = LevelerState{};
+        continue;
+      }
+      double rmsDb = -120.0, peakDb = -120.0;
+      if (haveMf && s < mf.nCh) {
+        rmsDb = mf.chDrive[s][1] > 1e-6 ? 20.0 * std::log10(mf.chDrive[s][1]) : -120.0;
+        peakDb = mf.chDrive[s][0] > 1e-6 ? 20.0 * std::log10(mf.chDrive[s][0]) : -120.0;
+      }
+      double manualDb = 0.0;
+      for (const auto& mg : ic.manualChannelGain) {
+        if (mg.first == chIds[s]) manualDb = mg.second;
+      }
+      levelerStep(st, ic, rmsDb, peakDb, manualDb, autoMode, false);
+      // Hot channel detection + clip latch (post-panner window).
+      double outPeak = haveMf && s < mf.nCh ? mf.chOut[s][0] : 0.0;
+      if (outPeak >= 0.995) st.clipUntil = wall + 1.5;
+      st.clip = wall < st.clipUntil;
+      if (outPeak >= 0.9) {
+        if (st.hotSince <= 0) st.hotSince = wall;
+        if (wall - st.hotSince > 0.8 && wall - lastPhaseLog_ > 4.0) {
+          lastPhaseLog_ = wall;
           if (autoMode) {
-            // handleClipEvent (band attribution)
-            double loudest = -120.0;
-            for (double e : gp.bandEnergyDb) loudest = std::max(loudest, e);
-            if (loudest > -80.0) {
-              std::vector<uint32_t> candidates;
-              for (uint32_t i = 0; i < kGeqBands; ++i) {
-                if (gp.bandEnergyDb[i] >= loudest - 10.0) candidates.push_back(i);
-              }
-              bool struck = false;
-              if (candidates.size() <= 3) {
-                std::sort(candidates.begin(), candidates.end(), [&](uint32_t a, uint32_t b) {
-                  const auto prog = [&](uint32_t i) {
-                    for (const auto& g : cfg_.geqInstances) {
-                      if (g.id == cfg_.master.masterGeqId) return g.bands[i];
-                    }
-                    return 0.0;
-                  };
-                  if (prog(a) != prog(b)) return prog(a) > prog(b);
-                  return gp.bandEnergyDb[a] > gp.bandEnergyDb[b];
-                });
-                for (uint32_t k = 0; k < candidates.size() && k < 3; ++k) {
-                  const uint32_t i = candidates[k];
-                  if (m.guardCuts[i] > -ic.guardMaxCutDb + 0.01) {
-                    m.guardCuts[i] = std::max(m.guardCuts[i] - ic.guardStepDb, -ic.guardMaxCutDb);
-                    m.strikes[i]++;
-                    struck = true;
-                  }
-                }
-              }
-              if (struck) {
-                publishMasterGuardCurve(0.06);
-              } else if (m.guardTrimDb > -ic.guardMaxCutDb + 0.01) {
-                m.guardTrimDb = std::max(m.guardTrimDb - ic.guardStepDb, -ic.guardMaxCutDb);
-                MasterRt* mr = graph_.master.load(std::memory_order_relaxed);
-                if (mr) {
-                  mr->guardTrimTargetDb.store(m.guardTrimDb, std::memory_order_relaxed);
-                  mr->guardTrimTau.store(0.06, std::memory_order_relaxed);
-                }
-              }
-            }
+            log("warn", "channel " + chIds[s] + " running hot (peak >= -1 dBFS)");
           } else {
-            // MANUAL: queue a suggestion (dedup by kind+band, max 4, 20 s expiry)
-            double loudest = -120.0;
-            for (double e : gp.bandEnergyDb) loudest = std::max(loudest, e);
-            if (loudest > -80.0) {
-              std::vector<uint32_t> candidates;
-              for (uint32_t i = 0; i < kGeqBands; ++i) {
-                if (gp.bandEnergyDb[i] >= loudest - 10.0) candidates.push_back(i);
-              }
-              suggestions_.erase(std::remove_if(suggestions_.begin(), suggestions_.end(),
-                                                [&](const IntelSuggestion& sg) {
-                                                  return wall * 1000.0 - static_cast<double>(sg.ts) > 20000.0;
-                                                }),
-                                 suggestions_.end());
-              if (suggestions_.size() < 4) {
-                IntelSuggestion sg;
-                sg.id = nextSuggestionId_++;
-                sg.ts = static_cast<uint64_t>(wall * 1000.0);
+            IntelSuggestion sg;
+            sg.id = nextSuggestionId_++;
+            sg.kind = "channel";
+            sg.channelId = chIds[s];
+            sg.cutDb = -ic.guardStepDb;
+            sg.ts = static_cast<uint64_t>(wall * 1000.0);
+            suggestions_.push_back(std::move(sg));
+          }
+        }
+      } else {
+        st.hotSince = 0.0;
+      }
+      ch->agcTargetDb.store(st.gainDb, std::memory_order_relaxed);
+    }
+
+    // ---- Master metering + guard ----
+    MasterIntel& m = master_;
+    {
+      double rmsDb = -120.0, peakDb = -120.0;
+      if (haveMf) {
+        rmsDb = mf.masterLv[1] > 1e-6 ? 20.0 * std::log10(mf.masterLv[1]) : -120.0;
+        peakDb = mf.masterLv[0] > 1e-6 ? 20.0 * std::log10(mf.masterLv[0]) : -120.0;
+      }
+      m.slowDb += (rmsDb - m.slowDb) * (1.0 - std::exp(-dt / 0.3));
+      m.fastPeakDb = std::max(peakDb, m.fastPeakDb - dt * 6.0);
+      const double gr = haveMf ? mf.masterGr : 0.0;
+      m.limiterGrDb += (gr - m.limiterGrDb) * (1.0 - std::exp(-dt / 0.25));
+      const bool stressed = m.limiterGrDb <= -ic.guardStressDb || peakDb >= -0.3;
+      if (stressed) {
+        if (m.stressSince <= 0) m.stressSince = wall;
+        const bool first = !m.stressActive && (wall - m.stressSince) > 0.6;
+        const bool restrike = m.stressActive && (wall - m.lastStrikeTs) > 1.5;
+        if (first || restrike) {
+          m.stressActive = true;
+          m.lastEventTs = wall;
+          m.lastStrikeTs = wall;
+          m.recentEvents.push_back(wall);
+          while (m.recentEvents.size() > 40) m.recentEvents.erase(m.recentEvents.begin());
+          log("warn", "master stress event (limiter GR " +
+                          std::to_string(static_cast<int>(m.limiterGrDb)) + " dB)");
+          if (ic.guardOn) {
+            if (autoMode) {
+              // handleClipEvent (band attribution)
+              double loudest = -120.0;
+              for (double e : gp.bandEnergyDb) loudest = std::max(loudest, e);
+              if (loudest > -80.0) {
+                std::vector<uint32_t> candidates;
+                for (uint32_t i = 0; i < kGeqBands; ++i) {
+                  if (gp.bandEnergyDb[i] >= loudest - 10.0) candidates.push_back(i);
+                }
+                bool struck = false;
                 if (candidates.size() <= 3) {
-                  sg.kind = "band";
-                  sg.bands = candidates;
-                  sg.cutDb = -ic.guardStepDb;
-                  bool dup = false;
-                  for (const auto& e : suggestions_) {
-                    if (e.kind == "band" && e.bands == sg.bands) dup = true;
+                  std::sort(candidates.begin(), candidates.end(), [&](uint32_t a, uint32_t b) {
+                    if (masterProgBands[a] != masterProgBands[b])
+                      return masterProgBands[a] > masterProgBands[b];
+                    return gp.bandEnergyDb[a] > gp.bandEnergyDb[b];
+                  });
+                  for (uint32_t k = 0; k < candidates.size() && k < 3; ++k) {
+                    const uint32_t i = candidates[k];
+                    if (m.guardCuts[i] > -ic.guardMaxCutDb + 0.01) {
+                      m.guardCuts[i] = std::max(m.guardCuts[i] - ic.guardStepDb, -ic.guardMaxCutDb);
+                      m.strikes[i]++;
+                      struck = true;
+                    }
                   }
-                  if (!dup) suggestions_.push_back(std::move(sg));
-                } else {
-                  sg.kind = "broadband";
-                  sg.cutDb = -ic.guardStepDb;
-                  bool dup = false;
-                  for (const auto& e : suggestions_) if (e.kind == "broadband") dup = true;
-                  if (!dup) suggestions_.push_back(std::move(sg));
+                }
+                if (struck) {
+                  publishGuardTau = 0.06;
+                } else if (m.guardTrimDb > -ic.guardMaxCutDb + 0.01) {
+                  m.guardTrimDb = std::max(m.guardTrimDb - ic.guardStepDb, -ic.guardMaxCutDb);
+                  MasterRt* mr = graph_.master.load(std::memory_order_acquire);
+                  if (mr) {
+                    mr->guardTrimTargetDb.store(m.guardTrimDb, std::memory_order_relaxed);
+                    mr->guardTrimTau.store(0.06, std::memory_order_relaxed);
+                  }
+                }
+              }
+            } else {
+              // MANUAL: queue a suggestion (dedup by kind+band, max 4, 20 s expiry)
+              double loudest = -120.0;
+              for (double e : gp.bandEnergyDb) loudest = std::max(loudest, e);
+              if (loudest > -80.0) {
+                std::vector<uint32_t> candidates;
+                for (uint32_t i = 0; i < kGeqBands; ++i) {
+                  if (gp.bandEnergyDb[i] >= loudest - 10.0) candidates.push_back(i);
+                }
+                suggestions_.erase(std::remove_if(suggestions_.begin(), suggestions_.end(),
+                                                  [&](const IntelSuggestion& sg) {
+                                                    return wall * 1000.0 - static_cast<double>(sg.ts) > 20000.0;
+                                                  }),
+                                   suggestions_.end());
+                if (suggestions_.size() < 4) {
+                  IntelSuggestion sg;
+                  sg.id = nextSuggestionId_++;
+                  sg.ts = static_cast<uint64_t>(wall * 1000.0);
+                  if (candidates.size() <= 3) {
+                    sg.kind = "band";
+                    sg.bands = candidates;
+                    sg.cutDb = -ic.guardStepDb;
+                    bool dup = false;
+                    for (const auto& e : suggestions_) {
+                      if (e.kind == "band" && e.bands == sg.bands) dup = true;
+                    }
+                    if (!dup) suggestions_.push_back(std::move(sg));
+                  } else {
+                    sg.kind = "broadband";
+                    sg.cutDb = -ic.guardStepDb;
+                    bool dup = false;
+                    for (const auto& e : suggestions_) if (e.kind == "broadband") dup = true;
+                    if (!dup) suggestions_.push_back(std::move(sg));
+                  }
                 }
               }
             }
           }
         }
+      } else {
+        m.stressSince = 0.0;
+        m.stressActive = false;
       }
-    } else {
-      m.stressSince = 0.0;
-      m.stressActive = false;
+      m.clip = m.stressActive || (wall - m.lastEventTs < 1.2 && m.lastEventTs > 0);
+      m.recentEvents.erase(std::remove_if(m.recentEvents.begin(), m.recentEvents.end(),
+                                          [&](double t) { return wall - t > 10.0; }),
+                           m.recentEvents.end());
+      m.clipEvents10s = static_cast<uint32_t>(m.recentEvents.size());
+      // Guard recovery.
+      if (ic.guardOn && m.lastEventTs > 0 && (wall - m.lastEventTs) * 1000.0 > ic.guardReleaseMs) {
+        bool any = false;
+        for (uint32_t i = 0; i < kGeqBands; ++i) {
+          const double cut = m.guardCuts[i];
+          if (cut < -0.05) {
+            m.guardCuts[i] = std::min(0.0, cut + (0.0 - cut) * (1.0 - std::exp(-dt / kRecoverTau)));
+            any = true;
+          } else if (cut < -0.001) {
+            m.guardCuts[i] = 0.0;
+            any = true;
+          }
+        }
+        if (any && publishGuardTau <= 0.0) publishGuardTau = 0.25;
+        if (m.guardTrimDb < -0.001) {
+          m.guardTrimDb = std::min(0.0, m.guardTrimDb + (0.0 - m.guardTrimDb) *
+                                                          (1.0 - std::exp(-dt / kRecoverTau)));
+          MasterRt* mr = graph_.master.load(std::memory_order_acquire);
+          if (mr) {
+            mr->guardTrimTargetDb.store(m.guardTrimDb, std::memory_order_relaxed);
+            mr->guardTrimTau.store(0.25, std::memory_order_relaxed);
+          }
+        }
+      }
     }
-    m.clip = m.stressActive || (wall - m.lastEventTs < 1.2 && m.lastEventTs > 0);
-    m.recentEvents.erase(std::remove_if(m.recentEvents.begin(), m.recentEvents.end(),
-                                        [&](double t) { return wall - t > 10.0; }),
-                         m.recentEvents.end());
-    m.clipEvents10s = static_cast<uint32_t>(m.recentEvents.size());
-    // Guard recovery.
-    if (ic.guardOn && m.lastEventTs > 0 && (wall - m.lastEventTs) * 1000.0 > ic.guardReleaseMs) {
-      bool any = false;
-      for (uint32_t i = 0; i < kGeqBands; ++i) {
-        const double cut = m.guardCuts[i];
-        if (cut < -0.05) {
-          m.guardCuts[i] = std::min(0.0, cut + (0.0 - cut) * (1.0 - std::exp(-dt / kRecoverTau)));
-          any = true;
-        } else if (cut < -0.001) {
-          m.guardCuts[i] = 0.0;
-          any = true;
-        }
+
+    // ---- Optional slow bus trim (masterAgcOn) ----
+    {
+      LevelerState& st = masterAgcState_;
+      st.engaged = intelOn && ic.masterAgcOn;
+      double rmsDb = -120.0, peakDb = -120.0;
+      MasterRt* mr = graph_.master.load(std::memory_order_acquire);
+      if (mr) {
+        // Drive measured post master-GEQ (guard ring, 8192 window).
+        agcWin_.resize(8192);
+        mr->guard.copyLastN(agcWin_.data(), 8192);
+        LevelSample lv;
+        analysePcmBlock(agcWin_.data(), 8192, lv);
+        rmsDb = lv.rms > 1e-6 ? 20.0 * std::log10(lv.rms) : -120.0;
+        peakDb = lv.peak > 1e-6 ? 20.0 * std::log10(lv.peak) : -120.0;
       }
-      if (any) publishMasterGuardCurve(0.25);
-      if (m.guardTrimDb < -0.001) {
-        m.guardTrimDb = std::min(0.0, m.guardTrimDb + (0.0 - m.guardTrimDb) *
-                                                        (1.0 - std::exp(-dt / kRecoverTau)));
-        MasterRt* mr = graph_.master.load(std::memory_order_relaxed);
-        if (mr) {
-          mr->guardTrimTargetDb.store(m.guardTrimDb, std::memory_order_relaxed);
-          mr->guardTrimTau.store(0.25, std::memory_order_relaxed);
-        }
-      }
+      levelerStep(st, ic, rmsDb, peakDb, 0.0, true, true);
+      m.agcDb = st.gainDb;
+      m.agcPhase = st.phase;
+      m.driveSlowDb = st.slowDb;
+      m.driveQuasiPeakDb = st.slowPeakDb;
+      m.suggestedMasterDb = clampv(std::min(0.0, ic.agcTargetDb - st.slowDb), -ic.agcMaxCutDb, 0.0);
+      if (mr) mr->masterAgcTargetDb.store(st.gainDb, std::memory_order_relaxed);
     }
   }
-
-  // ---- Optional slow bus trim (masterAgcOn) ----
-  {
-    LevelerState& st = masterAgcState_;
-    st.engaged = intelOn && ic.masterAgcOn;
-    double rmsDb = -120.0, peakDb = -120.0;
-    MasterRt* mr = graph_.master.load(std::memory_order_acquire);
-    if (mr) {
-      // Drive measured post master-GEQ (guard ring, 8192 window).
-      agcWin_.resize(8192);
-      mr->guard.copyLastN(agcWin_.data(), 8192);
-      LevelSample lv;
-      analysePcmBlock(agcWin_.data(), 8192, lv);
-      rmsDb = lv.rms > 1e-6 ? 20.0 * std::log10(lv.rms) : -120.0;
-      peakDb = lv.peak > 1e-6 ? 20.0 * std::log10(lv.peak) : -120.0;
-    }
-    levelerStep(st, ic, rmsDb, peakDb, 0.0, true, true);
-    m.agcDb = st.gainDb;
-    m.agcPhase = st.phase;
-    m.driveSlowDb = st.slowDb;
-    m.driveQuasiPeakDb = st.slowPeakDb;
-    m.suggestedMasterDb = clampv(std::min(0.0, ic.agcTargetDb - st.slowDb), -ic.agcMaxCutDb, 0.0);
-    if (mr) mr->masterAgcTargetDb.store(st.gainDb, std::memory_order_relaxed);
+  if (publishGuardTau > 0.0) {
+    std::lock_guard<std::mutex> apiLock(apiMutex_);
+    std::lock_guard<std::mutex> il(intelMutex_);
+    publishMasterGuardCurve(publishGuardTau);
   }
 }
 
@@ -1353,16 +1423,9 @@ void Engine::intelTick(double dt, uint64_t nowNs) {
 // ============================================================================
 
 bool Engine::applySuggestion(uint64_t id) {
-  {
-    std::lock_guard<std::mutex> lock(apiMutex_);
-    // Config not mutated here; intelligence copy taken under the intel lock below.
-  }
+  std::lock_guard<std::mutex> apiLock(apiMutex_);
   std::lock_guard<std::mutex> il(intelMutex_);
-  IntelligenceCfg ic;
-  {
-    std::lock_guard<std::mutex> lock(apiMutex_);
-    ic = cfg_.intelligence;
-  }
+  const IntelligenceCfg& ic = cfg_.intelligence;
   for (auto it = suggestions_.begin(); it != suggestions_.end(); ++it) {
     if (it->id != id) continue;
     if (it->kind == "band") {
@@ -1375,7 +1438,7 @@ bool Engine::applySuggestion(uint64_t id) {
       publishMasterGuardCurve(0.12);
     } else if (it->kind == "broadband") {
       master_.guardTrimDb = std::max(master_.guardTrimDb + it->cutDb, -ic.guardMaxCutDb);
-      MasterRt* mr = graph_.master.load(std::memory_order_relaxed);
+      MasterRt* mr = graph_.master.load(std::memory_order_acquire);
       if (mr) {
         mr->guardTrimTargetDb.store(master_.guardTrimDb, std::memory_order_relaxed);
         mr->guardTrimTau.store(0.12, std::memory_order_relaxed);
@@ -1397,13 +1460,14 @@ void Engine::dismissSuggestion(uint64_t id) {
 }
 
 void Engine::resetGuard() {
+  std::lock_guard<std::mutex> apiLock(apiMutex_);
   std::lock_guard<std::mutex> il(intelMutex_);
   master_.guardCuts.fill(0.0);
   master_.strikes.fill(0);
   master_.guardTrimDb = 0.0;
   suggestions_.clear();
   publishMasterGuardCurve(0.12);
-  MasterRt* mr = graph_.master.load(std::memory_order_relaxed);
+  MasterRt* mr = graph_.master.load(std::memory_order_acquire);
   if (mr) {
     mr->guardTrimTargetDb.store(0.0, std::memory_order_relaxed);
     mr->guardTrimTau.store(0.05, std::memory_order_relaxed);
@@ -1415,6 +1479,7 @@ void Engine::resetGuard() {
 // ============================================================================
 
 std::string Engine::statsJson() {
+  std::lock_guard<std::mutex> lock(apiMutex_);
   const uint64_t total = cbTotal_.load(std::memory_order_relaxed);
   const uint64_t xruns = cbXruns_.load(std::memory_order_relaxed);
   Json j = Json::makeObj();
@@ -1423,18 +1488,18 @@ std::string Engine::statsJson() {
   j.set("outputLatencyMs", Json::makeNum(deviceInfo_.outputLatencyMs));
   j.set("state", Json::makeStr(running_.load(std::memory_order_relaxed) ? "running" : "closed"));
   size_t nodes = 0;
-  for (uint32_t i = 0; i < kMaxChannels; ++i) nodes += graph_.channels[i].load(std::memory_order_relaxed) ? 30 : 0;
-  for (uint32_t i = 0; i < kMaxBuses; ++i) nodes += graph_.buses[i].load(std::memory_order_relaxed) ? 34 : 0;
-  nodes += graph_.master.load(std::memory_order_relaxed) ? 40 : 0;
-  if (const CrossoverRt* x = graph_.crossover.load(std::memory_order_relaxed)) {
+  for (uint32_t i = 0; i < kMaxChannels; ++i) nodes += graph_.channels[i].load(std::memory_order_acquire) ? 30 : 0;
+  for (uint32_t i = 0; i < kMaxBuses; ++i) nodes += graph_.buses[i].load(std::memory_order_acquire) ? 34 : 0;
+  nodes += graph_.master.load(std::memory_order_acquire) ? 40 : 0;
+  if (const CrossoverRt* x = graph_.crossover.load(std::memory_order_acquire)) {
     nodes += 10 + x->bands.size() * 6 + (x->subEnabled ? 8 : 0);
   }
   for (uint32_t i = 0; i < kMaxOutputs; ++i) {
-    if (const OutputRt* o = graph_.outputs[i].load(std::memory_order_relaxed)) {
+    if (const OutputRt* o = graph_.outputs[i].load(std::memory_order_acquire)) {
       nodes += 5 + o->chain.size() * 4;
     }
   }
-  nodes += graph_.broadcast.load(std::memory_order_relaxed) ? 13 : 0;
+  nodes += graph_.broadcast.load(std::memory_order_acquire) ? 13 : 0;
   j.set("nodeCount", Json::makeNum(static_cast<double>(nodes)));
   j.set("xruns", Json::makeNum(static_cast<double>(xruns)));
   j.set("callbackTotal", Json::makeNum(static_cast<double>(total)));
@@ -1443,6 +1508,7 @@ std::string Engine::statsJson() {
 }
 
 std::string Engine::healthJson() {
+  std::lock_guard<std::mutex> lock(apiMutex_);
   const uint64_t count = cbCount_.load(std::memory_order_relaxed);
   const uint64_t sum = sumDurNs_.load(std::memory_order_relaxed);
   const uint64_t maxD = maxDurNs_.load(std::memory_order_relaxed);
@@ -1462,6 +1528,7 @@ std::string Engine::healthJson() {
   j.set("cmdDrops", Json::makeNum(static_cast<double>(cmdDrops_.load(std::memory_order_relaxed))));
   j.set("recorderDrops", Json::makeNum(static_cast<double>(recorder_.droppedFrames())));
   j.set("rtViolations", Json::makeNum(static_cast<double>(rt::violationCount())));
+  j.set("scrubbedSamples", Json::makeNum(static_cast<double>(scrubbedSamples_.load(std::memory_order_relaxed))));
   j.set("roomIntegratedLufs", Json::makeNum(analysis_.roomIntegratedLufs()));
   j.set("streamIntegratedLufs", Json::makeNum(analysis_.streamIntegratedLufs()));
   GuardPod gp;
@@ -1473,29 +1540,28 @@ std::string Engine::healthJson() {
 }
 
 std::string Engine::intelStatusJson() {
+  std::lock_guard<std::mutex> apiLock(apiMutex_);
+  std::lock_guard<std::mutex> il(intelMutex_);
   std::vector<std::string> chIds;
-  {
-    std::lock_guard<std::mutex> lock(apiMutex_);
-    for (const auto& c : cfg_.channels) chIds.push_back(c.id);
-    const size_t n = chIds.size();
-    chIdCount_.store(n, std::memory_order_relaxed);
+  std::vector<std::string> chNames;
+  chIds.reserve(cfg_.channels.size());
+  chNames.reserve(cfg_.channels.size());
+  for (const auto& c : cfg_.channels) {
+    chIds.push_back(c.id);
+    chNames.push_back(c.name);
   }
+  chIdCount_.store(chIds.size(), std::memory_order_relaxed);
   const auto chIdBySlot = [&](uint32_t s) -> std::string {
     return s < chIds.size() ? chIds[s] : std::string("?");
   };
   const auto chNameById = [&](const std::string& id) -> std::string {
     for (size_t i = 0; i < chIds.size(); ++i) {
-      if (chIds[i] == id && i < cfg_.channels.size()) return cfg_.channels[i].name;
+      if (chIds[i] == id) return chNames[i];
     }
     return "";
   };
-  std::lock_guard<std::mutex> il(intelMutex_);
   if (levelers_.size() < kMaxChannels) levelers_.resize(kMaxChannels);
-  IntelligenceCfg ic;
-  {
-    std::lock_guard<std::mutex> lock(apiMutex_);
-    ic = cfg_.intelligence;
-  }
+  const IntelligenceCfg& ic = cfg_.intelligence;
   Json j = Json::makeObj();
   j.set("running", Json::makeBool(ic.enabled && running_.load(std::memory_order_relaxed)));
   // intelMutex_ is held: master_ is stable here.
@@ -1766,21 +1832,37 @@ bool Engine::offlineRender(double seconds, const std::string& outWavPath, std::s
     }
     g.channels[i].store(ch, std::memory_order_release);
   }
+  // Local curve storage (thread-safe, lifetime spans the offline render).
+  std::vector<float> offSoft = makeSoftCeilingCurve(kCeilingCurveN);
+  std::vector<float> offIdent(kCeilingCurveN);
+  for (size_t i = 0; i < kCeilingCurveN; ++i) {
+    offIdent[i] = static_cast<float>(-1.0 + 2.0 * static_cast<double>(i) /
+                                                static_cast<double>(kCeilingCurveN - 1));
+  }
+  struct OfflineGraphGuard {
+    ConsoleGraph& g;
+    ~OfflineGraphGuard() {
+      for (uint32_t i = 0; i < kMaxChannels; ++i) {
+        delete g.channels[i].exchange(nullptr, std::memory_order_relaxed);
+      }
+      for (uint32_t i = 0; i < kMaxBuses; ++i) {
+        delete g.buses[i].exchange(nullptr, std::memory_order_relaxed);
+      }
+      delete g.master.exchange(nullptr, std::memory_order_relaxed);
+      delete g.crossover.exchange(nullptr, std::memory_order_relaxed);
+      for (uint32_t i = 0; i < kMaxOutputs; ++i) {
+        delete g.outputs[i].exchange(nullptr, std::memory_order_relaxed);
+      }
+      delete g.broadcast.exchange(nullptr, std::memory_order_relaxed);
+    }
+  } graphGuard{g};
+
   {
     MasterRt* m = buildMaster(cfgCopy.master, env, curveOf(cfgCopy.master.masterGeqId),
                               cfgCopy.intelligence.softCeilingOn);
-    std::vector<float> soft = makeSoftCeilingCurve(kCeilingCurveN);
-    std::vector<float> ident(kCeilingCurveN);
-    for (size_t i = 0; i < kCeilingCurveN; ++i) {
-      ident[i] = static_cast<float>(-1.0 + 2.0 * static_cast<double>(i) /
-                                               static_cast<double>(kCeilingCurveN - 1));
-    }
-    static std::vector<float> sSoft, sIdent;  // static: curve lifetime = process
-    sSoft = std::move(soft);
-    sIdent = std::move(ident);
     m->ceilingCurve.store(cfgCopy.intelligence.enabled && cfgCopy.intelligence.softCeilingOn
-                              ? &sSoft
-                              : &sIdent,
+                              ? &offSoft
+                              : &offIdent,
                           std::memory_order_release);
     g.master.store(m, std::memory_order_release);
   }
@@ -1883,19 +1965,6 @@ bool Engine::offlineRender(double seconds, const std::string& outWavPath, std::s
     }
   }
   writer->close();
-  // Cleanup.
-  for (uint32_t i = 0; i < kMaxChannels; ++i) {
-    ChannelRt* ch = g.channels[i].load(std::memory_order_relaxed);
-    if (ch) {
-      delete ch->satCurve.exchange(nullptr);
-      delete ch;
-    }
-  }
-  for (uint32_t i = 0; i < kMaxBuses; ++i) delete g.buses[i].load(std::memory_order_relaxed);
-  delete g.master.load(std::memory_order_relaxed);
-  delete g.crossover.load(std::memory_order_relaxed);
-  for (uint32_t i = 0; i < kMaxOutputs; ++i) delete g.outputs[i].load(std::memory_order_relaxed);
-  delete g.broadcast.load(std::memory_order_relaxed);
   return true;
 }
 

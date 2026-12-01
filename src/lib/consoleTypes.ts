@@ -9,7 +9,6 @@ import type {
   MasterParams,
   IntelligenceCfg,
   PatchModule,
-  PatchModuleKind,
   BroadcastDspParams,
 } from "@/lib/engine/types";
 

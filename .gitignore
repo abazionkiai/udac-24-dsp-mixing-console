@@ -46,8 +46,6 @@ local-*
 *.log
 dev.log
 dev.out.log
-test
-prompt
 
 server.log
 # Skills directory
@@ -56,7 +54,18 @@ server.log
 .zscripts/dev.pid
 tool-results/
 
-# native engine runtime artifacts
+# signing secrets (never commit keystores)
+*.keystore
+*.jks
+
+# python bytecode
+__pycache__/
+*.py[cod]
+
+# desktop / mobile / native build outputs
+desktop/release/
 engine/build/
+engine/dist/
+dist/
 mini-services/engined/state.json
 /recordings/

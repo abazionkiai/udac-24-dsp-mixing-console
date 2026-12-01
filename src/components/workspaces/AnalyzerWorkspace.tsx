@@ -5,7 +5,7 @@
  * analysis thread (protocol v1 spectrum pushes).
  */
 import { useEffect, useRef, useState } from "react";
-import { Circle, Mic2, Radio, Waves } from "lucide-react";
+import { Circle, Mic2, Waves } from "lucide-react";
 import { getEngine } from "@/lib/engine/client";
 import { freqToX, freqLabel } from "@/lib/engine/display";
 import { useConsole } from "@/store/consoleStore";
@@ -99,7 +99,7 @@ export default function AnalyzerWorkspace() {
               ))}
             </select>
             <p className="text-[8.5px] text-[var(--console-text-faint)] leading-relaxed">
-              The monitor selector routes the chosen bus/band through the engine's monitor path —
+              The monitor selector routes the chosen bus/band through the engine&apos;s monitor path —
               what you hear is exactly the post-chain signal of that path.
             </p>
           </div>
@@ -173,15 +173,17 @@ function RtaCanvas() {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
-      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-        canvas.width = w * dpr;
-        canvas.height = h * dpr;
+      const pw = Math.round(w * dpr);
+      const ph = Math.round(h * dpr);
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = "#0b0d11";
       ctx.fillRect(0, 0, w, h);
       const bottom = h - 14;
-      const yFor = (db: number) => ((db + 100) / 100) * bottom;
+      const yFor = (db: number) => ((-db) / 100) * bottom;
 
       // grid
       ctx.font = "8px ui-monospace, monospace";
@@ -278,9 +280,11 @@ function SpectrogramCanvas() {
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-        canvas.width = w * dpr;
-        canvas.height = h * dpr;
+      const pw = Math.round(w * dpr);
+      const ph = Math.round(h * dpr);
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 

@@ -28,7 +28,6 @@ import {
   Lock,
   Radio,
   RefreshCw,
-  Settings2,
   TowerControl,
   Tv,
   Volume2,
@@ -48,6 +47,7 @@ interface BridgeHttp {
   producer: boolean;
   consumers: number;
   mp3Listeners: number;
+  ringMs?: number;
   uptimeSec: number;
   encodedBytes: number;
 }
@@ -247,9 +247,6 @@ export default function ObsWorkspace() {
   const roomLufs = engineStarted && lufs.room > -100 ? lufs.room : null;
   const streamLufs = engineStarted && lufs.stream > -100 ? lufs.stream : null;
   const drift = streamLufs !== null ? Number((streamLufs - broadcastDsp.targetLufs).toFixed(1)) : null;
-  const designated = obsDesignatedInput
-    ? obs.audioInputs.find((i) => i.inputName === obsDesignatedInput)
-    : undefined;
 
   const cableOutputs = availableOutputs.filter((d) =>
     /CABLE|VB-AUDIO|VOICEMEETER|BLACKHOLE|LOOPBACK/i.test(d.label)
@@ -938,16 +935,27 @@ export default function ObsWorkspace() {
 
         {/* bridge live state strip */}
         <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-2">
-          {[
-            ["FEED TAP", obsTapOn ? "ARMED" : "RELEASED", obsTapOn],
-            ["WS LINK", obsLink.link.toUpperCase(), obsLink.link === "open"],
-            ["PRODUCER", obsLink.producer ? "ACCEPTED" : "NOT REGISTERED", obsLink.producer],
-            ["BROWSER SOURCES", String(obsLink.consumers), obsLink.consumers > 0],
-            ["MEDIA LISTENERS", String(obsLink.mp3Listeners), obsLink.mp3Listeners > 0],
-            ["RING DEPTH", `${obsLink.ringMs} ms`, obsLink.ringMs < 800],
-            ["FORMAT", obsLink.sampleRate ? `${obsLink.sampleRate} Hz · ${obsLink.channels}ch` : "—", !!obsLink.sampleRate],
-            ["ENGINE", engineStarted ? "RUNNING" : "OFFLINE", engineStarted],
-          ].map(([k, v, on]) => (
+          {(() => {
+            const consumers = obsLink.link === "open" ? obsLink.consumers : (bridge?.consumers ?? 0);
+            const mp3Listeners = obsLink.link === "open" ? obsLink.mp3Listeners : (bridge?.mp3Listeners ?? 0);
+            const ringMsVal = obsLink.link === "open" ? obsLink.ringMs : (bridge?.ringMs ?? 0);
+            const linkLabel =
+              obsLink.link === "open"
+                ? "OPEN"
+                : bridge?.ok
+                  ? "READY"
+                  : obsLink.link.toUpperCase();
+            return [
+              ["FEED TAP", obsTapOn ? "ARMED" : "RELEASED", obsTapOn],
+              ["WS LINK", linkLabel, obsLink.link === "open" || !!bridge?.ok],
+              ["PRODUCER", obsLink.producer || bridge?.producer ? "ACCEPTED" : "NOT REGISTERED", obsLink.producer || !!bridge?.producer],
+              ["BROWSER SOURCES", String(consumers), consumers > 0],
+              ["MEDIA LISTENERS", String(mp3Listeners), mp3Listeners > 0],
+              ["RING DEPTH", `${ringMsVal} ms`, ringMsVal < 800],
+              ["FORMAT", obsLink.sampleRate ? `${obsLink.sampleRate} Hz · ${obsLink.channels}ch` : "—", !!obsLink.sampleRate],
+              ["ENGINE", engineStarted ? "RUNNING" : "OFFLINE", engineStarted],
+            ];
+          })().map(([k, v, on]) => (
             <div key={k as string} className="rounded-sm border border-[var(--console-border)] px-2 py-1.5">
               <div className="flex items-center gap-1.5">
                 <LED on={!!on} color={on ? "green" : "amber"} size={4} />

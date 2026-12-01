@@ -5,31 +5,33 @@
 namespace udac {
 
 bool Recorder::start(const std::string& path, uint32_t sampleRate, std::string& err) {
-  if (running_.exchange(true)) {
+  std::lock_guard<std::mutex> lock(ctrlMutex_);
+  if (running_.load(std::memory_order_acquire)) {
     err = "recorder already running";
     return false;
   }
   sr_ = sampleRate;
   path_ = path;
-  // 2 s of stereo headroom; overflow drops (counted), never blocks.
+  // Initialize ring, writer, and staging BEFORE exposing running_ to the audio
+  // thread so push() never races with ring_.init() buffer allocation.
   if (!ring_.init(1u << 19)) {  // 524288 floats ~ 5.4 s at 48 k stereo
-    running_ = false;
     err = "recorder ring alloc failed";
     return false;
   }
   writer_ = WavWriter::create(path, sampleRate, 2, err);
   if (!writer_) {
-    running_ = false;
     return false;
   }
   staging_.resize(8192);
   dropped_.store(0, std::memory_order_relaxed);
+  running_.store(true, std::memory_order_release);
   thread_ = std::thread([this] { diskLoop(); });
   return true;
 }
 
 void Recorder::stop() {
-  if (!running_.exchange(false)) return;
+  std::lock_guard<std::mutex> lock(ctrlMutex_);
+  if (!running_.exchange(false, std::memory_order_acq_rel)) return;
   if (thread_.joinable()) thread_.join();
   if (writer_) {
     writer_->close();
@@ -38,7 +40,7 @@ void Recorder::stop() {
 }
 
 void Recorder::push(const float* l, const float* r, uint32_t frames) {
-  if (!running_.load(std::memory_order_relaxed)) return;
+  if (!running_.load(std::memory_order_acquire)) return;
   // Interleave into the ring in chunks.
   float tmp[kQuantum * 2];
   uint32_t off = 0;

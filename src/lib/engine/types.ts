@@ -628,7 +628,7 @@ export function computeInstLoad(
   const a0 = model.r + rIn;
   const a1 = model.r * rIn * c + model.l;
   const a2 = model.l * rIn * c;
-  let f0 = Math.sqrt(a0 / a2) / (2 * Math.PI);
+  const f0 = Math.sqrt(a0 / a2) / (2 * Math.PI);
   let q = Math.sqrt(a0 * a2) / a1;
   if (!Number.isFinite(f0) || !Number.isFinite(q) || f0 < 100 || f0 > 18000) {
     // resonance beyond the audio band (active pickups, tiny L) → flat

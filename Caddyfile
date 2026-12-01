@@ -1,6 +1,6 @@
 :81 {
 	@transform_port_query {
-		query XTransformPort=*
+		query XTransformPort 3010 3030 3031 3035
 	}
 
 	handle @transform_port_query {

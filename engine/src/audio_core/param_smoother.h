@@ -26,10 +26,17 @@ class Smoother {
   }
 
   // Advance n samples in closed form (k-rate evaluation at quantum boundaries).
-  void stepN(uint32_t n) {
-    if (coef_ >= 1.0) { value_ = target_; return; }
+  // Returns true if value_ changed (enables callers to skip redundant filter redesigns).
+  bool stepN(uint32_t n) {
+    if (value_ == target_) return false;
+    if (coef_ >= 1.0 || std::fabs(target_ - value_) <= 1e-12) {
+      value_ = target_;
+      return true;
+    }
     const double keep = std::pow(1.0 - coef_, static_cast<double>(n));
     value_ = target_ + (value_ - target_) * keep;
+    if (std::fabs(target_ - value_) <= 1e-12) value_ = target_;
+    return true;
   }
 
   double current() const { return value_; }

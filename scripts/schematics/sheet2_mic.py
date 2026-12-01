@@ -1,6 +1,10 @@
 """UHAC-24 Sheet 2: MIC-4 quad card (channel 1 of 4 shown in full)."""
+from pathlib import Path
 import sys
-sys.path.insert(0, '/home/z/my-project/scripts/schematics')
+_HERE = Path(__file__).resolve().parent
+_OUT = _HERE.parents[1] / 'public' / 'hardware'
+_OUT.mkdir(parents=True, exist_ok=True)
+sys.path.insert(0, str(_HERE))
 import schemdraw
 import schemdraw.elements as elm
 from common import (begin, titleblock, note, rect, flag, net_left, net_right,
@@ -220,6 +224,6 @@ note(d, (0.5, 1.0), 'NOTE: channels 2-4 identical (suffix -CH2..CH4). Input netw
 note(d, (0.5, 0.45), 'XLR pin 2 = hot -> U1 IN+; pin 3 = cold -> U1 IN-. Phantom per IEC 61938 P48 (per-channel PTC).', 7, NOTE_C)
 
 titleblock(d, 'MIC-4 QUAD CARD (CH 1/4)', 2, total=8)
-d.save('/home/z/my-project/public/hardware/sheet-02-mic-card.svg')
-d.save('/home/z/my-project/public/hardware/sheet-02-mic-card.png', dpi=110)
+d.save(str(_OUT / 'sheet-02-mic-card.svg'))
+d.save(str(_OUT / 'sheet-02-mic-card.png'), dpi=110)
 print('sheet2 bbox:', d.get_bbox())

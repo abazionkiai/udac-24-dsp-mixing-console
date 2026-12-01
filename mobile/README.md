@@ -32,9 +32,9 @@ and the operator can flip phones to read-only or kick them at any time.
 
 The console's **PHONE REMOTE** panel shows a QR of that link — scan it with
 the phone camera, tap `UDAC-Remote-…-release.apk`, allow "install unknown
-apps" once, install. The release APK is **properly signed** with the project
-keystore (committed to this private repo), so future versions upgrade in
-place instead of demanding an uninstall.
+apps" once, install. The release APK is **properly signed** via CI release
+signing secrets, so future versions upgrade in place instead of demanding an
+uninstall.
 
 How the APK gets there:
 
@@ -99,10 +99,23 @@ mobile/
 
 ## Release signing
 
-The project ships with its own keystore — **`mobile/android/app/udac-release.keystore`**
-(alias `udac-remote`, store/key password `udacremote`) — committed to this
-private repo on purpose, so CI produces APKs with a stable signature and
-in-place upgrades just work. If you ever fork this public: move the keystore
-out (delete it, generate your own, and wire it via repo secrets
-`KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`)
-and treat the old signature as burned.
+Release APKs are signed using environment variables / GitHub Actions secrets —
+never commit a `.keystore` or `.jks` file to git.
+
+Generate a fresh signing keystore locally:
+
+```bash
+keytool -genkeypair -v -keystore udac-release.keystore \
+  -alias udac-remote -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 udac-release.keystore   # copy into UDAC_KEYSTORE_BASE64
+```
+
+Configure these four repository secrets for tagged releases (`v*`):
+
+- `UDAC_KEYSTORE_BASE64` — base64-encoded keystore file
+- `UDAC_KEYSTORE_PASS` — keystore password
+- `UDAC_KEY_ALIAS` — key alias (e.g. `udac-remote`)
+- `UDAC_KEY_PASS` — key password
+
+For local release signing, export `UDAC_KEYSTORE_FILE`, `UDAC_KEYSTORE_PASS`,
+`UDAC_KEY_ALIAS`, and `UDAC_KEY_PASS` before running `./gradlew assembleRelease`.

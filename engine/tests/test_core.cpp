@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 
 #include "../src/audio_core/json.h"
@@ -65,7 +66,9 @@ static void testWav() {
   std::string err;
   // Write float32 and read back.
   {
-    WavWriter* w = WavWriter::create("/tmp/udac_test_f32.wav", 48000, 2, err);
+    const std::string wavPath =
+        (std::filesystem::temp_directory_path() / "udac_test_f32.wav").string();
+    WavWriter* w = WavWriter::create(wavPath, 48000, 2, err);
     CHECK(w != nullptr);
     std::vector<float> data(4800);
     for (size_t i = 0; i < 2400; ++i) {
@@ -75,7 +78,7 @@ static void testWav() {
     CHECK(w->write(data.data(), 2400));
     CHECK(w->close());
     WavData rd;
-    CHECK(wavReadFile("/tmp/udac_test_f32.wav", rd, err));
+    CHECK(wavReadFile(wavPath, rd, err));
     CHECK(rd.sampleRate == 48000);
     CHECK(rd.channels == 2);
     CHECK(rd.frames() == 2400);
@@ -105,7 +108,7 @@ static void testWav() {
     bytes.insert(bytes.end(), dat, dat + 4);
     u32(4);
     u16(16384);  // 0.5
-    u16(-16384);  // -0.5
+    u16(static_cast<uint16_t>(static_cast<int16_t>(-16384)));  // -0.5
     WavData rd;
     CHECK(wavReadMemory(bytes.data(), bytes.size(), rd, err));
     CHECK(rd.channels == 1 && rd.sampleRate == 44100 && rd.frames() == 2);

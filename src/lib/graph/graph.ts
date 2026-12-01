@@ -56,9 +56,6 @@ export function buildGraph(cfg: ConsoleConfig): SignalGraph {
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
 
-  const geqName = (id: string | null) =>
-    id ? (cfg.geqInstances.find((g) => g.id === id)?.name ?? id) : null;
-
   // --- channels (col 0..1) ---
   for (const ch of cfg.channels) {
     const srcLabel =
@@ -120,39 +117,47 @@ export function buildGraph(cfg: ConsoleConfig): SignalGraph {
     // channel → bus sends
     for (const ch of cfg.channels) {
       if (bus.id === MAIN_BUS) {
+        const mainOn = ch.mainOn !== false;
         edges.push({
           from: ch.geqInstanceId ? `geq:${ch.geqInstanceId}` : `ch:${ch.id}`,
           to: `bus:MAIN`,
-          levelDb: ch.fader,
-          active: !ch.mute && ch.fader > -60,
-          label: `${(ch.fader > -59.5 ? ch.fader.toFixed(1) : "-∞")} dB`,
+          levelDb: mainOn ? ch.fader : -Infinity,
+          active: mainOn && !ch.mute && ch.fader > -60,
+          label: !mainOn ? "OFF" : `${(ch.fader > -59.5 ? ch.fader.toFixed(1) : "-∞")} dB`,
         });
       } else {
+        const sendOn = ch.sendOns?.[bus.id] !== false;
         const lvl = ch.sends[bus.id] ?? -60;
         edges.push({
           from: ch.geqInstanceId ? `geq:${ch.geqInstanceId}` : `ch:${ch.id}`,
           to: `bus:${bus.id}`,
-          levelDb: lvl,
-          active: !ch.mute && lvl > -59.5,
-          label: `${lvl > -59.5 ? lvl.toFixed(1) : "-∞"} dB`,
+          levelDb: sendOn ? lvl : -Infinity,
+          active: sendOn && !ch.mute && lvl > -59.5,
+          label: !sendOn ? "OFF" : `${lvl > -59.5 ? lvl.toFixed(1) : "-∞"} dB`,
         });
       }
     }
-    // bus GEQ (AUX)
-    if (bus.geqInstanceId) {
-      edges.push({ from: `bus:${bus.id}`, to: `geq:${bus.geqInstanceId}`, active: true, label: "bus EQ" });
-      edges.push({ from: `geq:${bus.geqInstanceId}`, to: `mstr:in`, active: true, label: "" });
+    // bus GEQ (AUX buses are independent mixes — they feed outputs patched to them, not mstr:in)
+    if (bus.id !== MAIN_BUS && bus.geqInstanceId) {
+      const busGeq = cfg.geqInstances.find((g) => g.id === bus.geqInstanceId);
+      edges.push({
+        from: `bus:${bus.id}`,
+        to: `geq:${bus.geqInstanceId}`,
+        active: !busGeq?.bypass,
+        label: "bus EQ",
+      });
     }
   }
 
-  // --- master chain (col 3) ---
+  // --- master chain (col 3..4) ---
   nodes.push({ id: "mstr:in", type: "master", label: "MASTER", sub: "main sum", col: 3, active: true });
+  edges.push({ from: "bus:MAIN", to: "mstr:in", active: true, label: "main" });
   const masterGeq = cfg.geqInstances.find((g) => g.id === cfg.master.masterGeqId);
   if (masterGeq) {
-    edges.push({ from: "bus:MAIN", to: `geq:${masterGeq.id}`, active: !masterGeq.bypass, label: "main" });
+    edges.push({ from: "mstr:in", to: `geq:${masterGeq.id}`, active: !masterGeq.bypass, label: "master EQ" });
     edges.push({ from: `geq:${masterGeq.id}`, to: "lim:master", active: !masterGeq.bypass });
   } else {
-    edges.push({ from: "bus:MAIN", to: "lim:master", active: true, label: "main" });
+    edges.push({ from: "mstr:in", to: "lim:master", active: true });
   }
   nodes.push({
     id: "lim:master",
@@ -163,7 +168,16 @@ export function buildGraph(cfg: ConsoleConfig): SignalGraph {
     muted: !cfg.master.limiterOn,
     active: cfg.master.limiterOn,
   });
-  edges.push({ from: "mstr:in", to: "lim:master", active: true });
+  if (!cfg.outputs.some((o) => o.id === MAIN_BUS)) {
+    nodes.push({
+      id: "out:MAIN",
+      type: "master",
+      label: "MAIN OUT",
+      sub: `${cfg.master.outGain.toFixed(1)} dB`,
+      col: 4,
+      active: true,
+    });
+  }
   edges.push({ from: "lim:master", to: "out:MAIN", active: true });
 
   // --- crossover bands (col 5) ---
@@ -296,7 +310,8 @@ function resolveOutputSource(source: string, cfg: ConsoleConfig): string | null 
     return ch && ch.inputClass === "di" && ch.diThruOn ? `ch:${ch.id}` : null;
   }
   if (source === MAIN_BUS) return "out:MAIN";
-  if (cfg.buses.some((b) => b.id === source)) return `bus:${source}`;
+  const bus = cfg.buses.find((b) => b.id === source);
+  if (bus) return bus.geqInstanceId ? `geq:${bus.geqInstanceId}` : `bus:${source}`;
   return null;
 }
 

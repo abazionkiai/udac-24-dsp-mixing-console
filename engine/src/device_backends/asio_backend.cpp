@@ -46,6 +46,7 @@
 #include "asio.h"  // Steinberg ASIO SDK (licence-gated; see header comment)
 
 #include "device.h"
+#include "../audio_core/denormal.h"
 
 namespace {
 
@@ -182,6 +183,7 @@ class AsioDevice : public IDevice {
   // Invoked from the DRIVER's real-time thread (bufferSwitch* callbacks).
   void processBuffers(long doubleBufferIndex) {
     if (stopFlag_.load(std::memory_order_relaxed)) return;
+    udac::enableFtzDaz();
     const long frames = bufferSize_;
     if (inputCount_ > 0) {
       for (long i = 0; i < inputCount_; ++i) {
@@ -273,7 +275,10 @@ class AsioDevice : public IDevice {
         auto* d = static_cast<int32_t*>(dst);
         for (long i = 0; i < frames; ++i) {
           const float c = src[i] < -1.0f ? -1.0f : (src[i] > 1.0f ? 1.0f : src[i]);
-          d[i] = static_cast<int32_t>(c * 2147483647.0f);
+          const double scaled = static_cast<double>(c) * 2147483647.0;
+          d[i] = static_cast<int32_t>(
+              scaled < -2147483648.0 ? -2147483648.0
+                                     : (scaled > 2147483647.0 ? 2147483647.0 : scaled));
         }
         break;
       }
@@ -317,6 +322,7 @@ class AsioDevice : public IDevice {
   long inputCount_ = 0, outputCount_ = 0;
   long bufferSize_ = 0;
   std::vector<ASIOBufferInfo> buffers_;
+  ASIOCallbacks callbacks_{};
   std::vector<long> inputTypes_, outputTypes_;
   std::vector<float> inPool_, outPool_;
   std::vector<float*> inPlanes_, outPlanes_;
@@ -512,13 +518,13 @@ std::unique_ptr<AsioDevice> AsioDevice::open(const std::string& deviceId, const 
     dev->buffers_[static_cast<size_t>(inCh) + static_cast<size_t>(o)].channelNum = o;
   }
 
-  ASIOCallbacks cbs{};
-  cbs.bufferSwitch = &asioBufferSwitch;
-  cbs.sampleRateChanged = &asioSampleRateChanged;
-  cbs.asioMessage = &asioMessage;
-  cbs.bufferSwitchTimeInfo = &asioBufferSwitchTimeInfo;
-  if (driver->createBuffers(dev->buffers_.data(), static_cast<long>(total), frames, &cbs) !=
-      ASE_OK) {
+  dev->callbacks_ = ASIOCallbacks{};
+  dev->callbacks_.bufferSwitch = &asioBufferSwitch;
+  dev->callbacks_.sampleRateChanged = &asioSampleRateChanged;
+  dev->callbacks_.asioMessage = &asioMessage;
+  dev->callbacks_.bufferSwitchTimeInfo = &asioBufferSwitchTimeInfo;
+  if (driver->createBuffers(dev->buffers_.data(), static_cast<long>(total), frames,
+                            &dev->callbacks_) != ASE_OK) {
     dev->driver_ = nullptr;  // failWith releases the driver once
     if (wnd) DestroyWindow(wnd);
     dev->messageWindow_ = nullptr;
@@ -556,8 +562,12 @@ std::unique_ptr<AsioDevice> AsioDevice::open(const std::string& deviceId, const 
   dev->info_.outputLatencyMs =
       1000.0 * static_cast<double>(std::max<long>(outLatency, 0)) / actualRate;
   if (unsupportedType) {
-    dev->noteFailure("asio: one or more channels use an unsupported sample type "
-                     "(those channels run silent)");
+    // Non-fatal warning: unsupported channel types run silent without stopping the stream.
+    std::lock_guard<std::mutex> lock(dev->errMutex_);
+    if (dev->failMessage_.empty()) {
+      dev->failMessage_ =
+          "asio: one or more channels use an unsupported sample type (those channels run silent)";
+    }
   }
 
   g_activeDriver = driver;

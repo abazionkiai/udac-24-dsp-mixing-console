@@ -92,10 +92,12 @@ export function useRemoteClient(): RemoteClientState {
   const metersRef = useRef<RemoteMeters | null>(null);
 
   // optimistic overlay — short-lived local truth for in-flight touches
+  const [, setOverlayTick] = useState(0);
   const overlayMap = useRef(new Map<string, { v: number | boolean | string; until: number }>());
   const overlayRef = useRef<Overlay>({
     set(key, value, ms = OPTIMISTIC_MS) {
       overlayMap.current.set(key, { v: value, until: Date.now() + ms });
+      setOverlayTick((t) => (t + 1) & 0xffff);
     },
     get<T>(key: string, snapshotValue: T): T {
       const e = overlayMap.current.get(key);
@@ -253,7 +255,7 @@ export function useRemoteClient(): RemoteClientState {
       window.clearInterval(probeIv);
       socket.disconnect();
     };
-  }, []);
+  }, [clearSession, setLinkPhase]);
 
   // deviceName through a ref so pair() always sends the latest name
   const deviceNameRef = useRef<string>("");
