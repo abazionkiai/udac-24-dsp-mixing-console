@@ -41,10 +41,11 @@ const hubSrc = join(root, "mini-services", "remote-hub", "index.ts");
 const hubDstDir = join(standalone, "remote-hub");
 if (existsSync(hubSrc)) {
   mkdirSync(hubDstDir, { recursive: true });
-  // bun build bundles socket.io into one plain-Node file (this script itself
-  // may run under node, so bun is invoked explicitly)
+  // bun build bundles socket.io into one plain-Node CommonJS file so Electron's
+  // embedded Node 20 (ELECTRON_RUN_AS_NODE=1) executes it without needing
+  // "type":"module" in .next/standalone/package.json.
   const r = spawnSync("bun", [
-    "build", hubSrc, "--target=node", "--outfile", join(hubDstDir, "hub.js"),
+    "build", hubSrc, "--target=node", "--format=cjs", "--outfile", join(hubDstDir, "hub.js"),
   ], { stdio: "inherit", shell: process.platform === "win32" });
   if (r.status === 0) {
     console.log(`[copy-standalone] remote-hub bundled -> ${join(hubDstDir, "hub.js")}`);
@@ -60,7 +61,7 @@ const syncDstDir = join(standalone, "console-sync");
 if (existsSync(syncSrc)) {
   mkdirSync(syncDstDir, { recursive: true });
   const r = spawnSync("bun", [
-    "build", syncSrc, "--target=node", "--outfile", join(syncDstDir, "sync.js"),
+    "build", syncSrc, "--target=node", "--format=cjs", "--outfile", join(syncDstDir, "sync.js"),
   ], { stdio: "inherit", shell: process.platform === "win32" });
   if (r.status === 0) {
     console.log(`[copy-standalone] console-sync bundled -> ${join(syncDstDir, "sync.js")}`);

@@ -554,22 +554,36 @@ app.on("window-all-closed", () => {
 function requestEngineShutdown() {
   return new Promise((resolve) => {
     if (!engineChild || !engineToken) { resolve(); return; }
+    const child = engineChild;
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      child.removeListener("exit", done);
+      resolve();
+    };
+    // Wait until engined actually finishes engine.stop() + engine.destroy() and exits
+    // (engined schedules shutdown 10ms after replying 200 to POST /shutdown).
+    child.once("exit", done);
     const req = http.request(
       {
         hostname: "127.0.0.1",
         port: enginePort,
         path: "/shutdown",
         method: "POST",
-        headers: { Authorization: `Bearer ${engineToken}` },
+        agent: false,
+        headers: {
+          Authorization: `Bearer ${engineToken}`,
+          Connection: "close",
+        },
         timeout: 400,
       },
       (res) => {
         res.resume();
-        res.on("end", resolve);
       }
     );
-    req.on("error", resolve);
-    req.on("timeout", () => { req.destroy(); resolve(); });
+    req.on("error", done);
+    req.on("timeout", () => { req.destroy(); done(); });
     req.end();
   });
 }
@@ -596,14 +610,19 @@ app.on("before-quit", (event) => {
     killAll();
     return;
   }
-  // Ask engined to flush state.json and close WASAPI cleanly before terminating.
+  // Ask engined to close WASAPI cleanly before terminating remaining children.
   shutdownHandled = true;
   event.preventDefault();
+  let timer = null;
   Promise.race([
     requestEngineShutdown(),
-    new Promise((r) => setTimeout(r, 450)),
+    new Promise((r) => {
+      timer = setTimeout(r, 800);
+      if (timer.unref) timer.unref();
+    }),
   ]).finally(() => {
+    if (timer) clearTimeout(timer);
     killAll();
-    app.quit();
+    app.exit(0);
   });
 });
