@@ -59,38 +59,53 @@ inline constexpr double kGeqBandFreqs[kGeqBands] = {
 inline constexpr double kGeqQ = 4.318;
 
 // ---- Tap ring (AnalyserNode-style window, audio-writer / analysis-reader) ----
+// Elements are std::atomic<float> accessed with relaxed ordering so concurrent
+// analysis reads and audio overwrites are 100% C++20 data-race-free (TSan-clean)
+// with zero extra instructions on x86-64/ARM64.
 struct TapRing {
-  std::vector<float> buf;
+  std::unique_ptr<std::atomic<float>[]> buf;
+  size_t cap = 0;
   std::atomic<size_t> pos{0};
   TapRing() = default;
   TapRing(TapRing&& o) noexcept
-      : buf(std::move(o.buf)), pos(o.pos.load(std::memory_order_relaxed)) {}
+      : buf(std::move(o.buf)), cap(o.cap), pos(o.pos.load(std::memory_order_relaxed)) {
+    o.cap = 0;
+  }
   TapRing& operator=(TapRing&& o) noexcept {
     buf = std::move(o.buf);
+    cap = o.cap;
+    o.cap = 0;
     pos.store(o.pos.load(std::memory_order_relaxed), std::memory_order_relaxed);
     return *this;
   }
-  void init(size_t n) { buf.assign(n, 0.0f); pos.store(0, std::memory_order_relaxed); }
+  void init(size_t n) {
+    cap = n;
+    buf = n > 0 ? std::make_unique<std::atomic<float>[]>(n) : nullptr;
+    for (size_t i = 0; i < n; ++i) buf[i].store(0.0f, std::memory_order_relaxed);
+    pos.store(0, std::memory_order_relaxed);
+  }
   inline void push(const float* x, uint32_t n) {
-    const size_t N = buf.size();
-    if (N == 0) return;
+    const size_t N = cap;
+    if (N == 0 || !buf) return;
     size_t p = pos.load(std::memory_order_relaxed);
     for (uint32_t i = 0; i < n; ++i) {
-      buf[p] = x[i];
+      buf[p].store(x[i], std::memory_order_relaxed);
       p = (p + 1) % N;
     }
     pos.store(p, std::memory_order_release);
   }
   // Copy the most recent n samples (n <= N) in chronological order.
   void copyLastN(float* dst, size_t n) const {
-    const size_t N = buf.size();
-    if (N == 0 || n == 0) return;
+    const size_t N = cap;
+    if (N == 0 || n == 0 || !buf) return;
     if (n > N) n = N;
     const size_t p = pos.load(std::memory_order_acquire);
     const size_t start = (p + N - n) % N;
-    for (size_t i = 0; i < n; ++i) dst[i] = buf[(start + i) % N];
+    for (size_t i = 0; i < n; ++i) {
+      dst[i] = buf[(start + i) % N].load(std::memory_order_relaxed);
+    }
   }
-  size_t size() const { return buf.size(); }
+  size_t size() const { return cap; }
 };
 
 // ---- GEQ ---------------------------------------------------------------------
