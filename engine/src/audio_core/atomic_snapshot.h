@@ -22,10 +22,10 @@ class SeqSnapshot {
     uint64_t tmp[kWords]{};
     std::memcpy(tmp, &v, sizeof(T));
     const uint64_t s = seq_.load(std::memory_order_relaxed);
-    seq_.store(s + 1, std::memory_order_relaxed);  // odd -> writing
-    std::atomic_thread_fence(std::memory_order_release);
+    // seq_cst prevents subsequent payload stores from reordering before marking seq odd.
+    seq_.store(s + 1, std::memory_order_seq_cst);
     for (size_t i = 0; i < kWords; ++i) {
-      words_[i].store(tmp[i], std::memory_order_relaxed);
+      words_[i].store(tmp[i], std::memory_order_release);
     }
     seq_.store(s + 2, std::memory_order_release);  // even -> stable
   }
@@ -37,10 +37,10 @@ class SeqSnapshot {
       const uint64_t a = seq_.load(std::memory_order_acquire);
       if (a & 1) continue;
       for (size_t i = 0; i < kWords; ++i) {
-        tmp[i] = words_[i].load(std::memory_order_relaxed);
+        tmp[i] = words_[i].load(std::memory_order_acquire);
       }
-      std::atomic_thread_fence(std::memory_order_acquire);
-      const uint64_t b = seq_.load(std::memory_order_relaxed);
+      // seq_cst prevents payload loads from reordering after the closing seq read.
+      const uint64_t b = seq_.load(std::memory_order_seq_cst);
       if (a == b) {
         std::memcpy(&out, tmp, sizeof(T));
         return true;
